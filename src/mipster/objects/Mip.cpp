@@ -80,6 +80,9 @@ BarcodeInfo Mip::determineExtBarcodeTrim(seqInfo & read) const {
 	//assumes these arms are already determined to be there and isn't completely safe to run if
 	//they aren't
 	auto armPosMotif = getPossibleExtArmPos(read);
+	if(armPosMotif.empty()){
+		throw std::runtime_error{njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, couldn't find the extension arm of ", name_, " in ", read.name_, ", check that --allowableErrors/--wiggleRoom match what was used for extraction")};
+	}
 	//log  barcode
 	std::string extBarcode = read.seq_.substr(
 			armPosMotif.front().pos_ - extBarcodeLen_, extBarcodeLen_);
@@ -92,6 +95,9 @@ BarcodeInfo Mip::determineExtBarcode(const seqInfo & read) const {
 	//they aren't
 	//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 	auto armPosMotif = getPossibleExtArmPos(read);
+	if(armPosMotif.empty()){
+		throw std::runtime_error{njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, couldn't find the extension arm of ", name_, " in ", read.name_, ", check that --allowableErrors/--wiggleRoom match what was used for extraction")};
+	}
 	//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 	//std::cout << "\t" <<"armPosMotif.size(): " << armPosMotif.size() << std::endl;
 	//log  barcode
@@ -108,12 +114,15 @@ void Mip::determineLigBarcodeTrim(seqInfo & read, BarcodeInfo & info) const {
 	// find ligation arm
 	std::string ligBarcode = "";
 	auto ligArmPos = getPossibleLigArmPos(read);
+	if(ligArmPos.empty()){
+		throw std::runtime_error{njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, couldn't find the ligation arm of ", name_, " in ", read.name_, ", check that --allowableErrors/--wiggleRoom match what was used for extraction")};
+	}
 	if (ligBarcodeLen_ > 0) {
-		ligBarcode = read.seq_.substr(ligArmPos.back().pos_ + len(ligationArmObj_),
+		ligBarcode = read.seq_.substr(ligArmPos.front().pos_ + len(ligationArmObj_),
 				ligBarcodeLen_);
 	}
 
-	read.trimBack(ligArmPos.back().pos_);
+	read.trimBack(ligArmPos.front().pos_);
 	info.ligBar_ = ligBarcode;
 	info.setFullBar();
 }
@@ -125,7 +134,10 @@ void Mip::determineLigBarcode(const seqInfo & read, BarcodeInfo & info) const {
 	std::string ligBarcode = "";
 	if (ligBarcodeLen_ > 0) {
 		auto ligPosMotiff = getPossibleLigArmPos(read);
-		ligBarcode = read.seq_.substr(ligPosMotiff.back().pos_ + len(ligationArmObj_),
+		if(ligPosMotiff.empty()){
+			throw std::runtime_error{njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, couldn't find the ligation arm of ", name_, " in ", read.name_, ", check that --allowableErrors/--wiggleRoom match what was used for extraction")};
+		}
+		ligBarcode = read.seq_.substr(ligPosMotiff.front().pos_ + len(ligationArmObj_),
 				ligBarcodeLen_);
 	}
 	info.ligBar_ = ligBarcode;
@@ -311,12 +323,17 @@ SinlgeMipExtractInfo::extractCase Mip::checkRead(PairedRead & seq,
 
 std::vector<Mip::ArmPosScore> Mip::getPossibleExtArmPos(const seqInfo & read) const {
 	std::vector<Mip::ArmPosScore> ret;
-	auto positions = extentionArmMotObj_.findPositionsFull(read.seq_, allowableErrors_, extBarcodeLen_ + wiggleRoomArm_,
+	//the arm can start anywhere from right after the barcode up to wiggleRoomArm_ bases later
+	auto positions = extentionArmMotObj_.findPositionsFull(read.seq_, allowableErrors_, extBarcodeLen_,
 			extBarcodeLen_ + wiggleRoomArm_ + extentionArm_.size());
 	for(const auto pos : positions){
 		auto score = extentionArmMotObj_.scoreMotif(read.seq_.begin() + pos, read.seq_.begin() + pos + extentionArmMotObj_.size());
 		ret.emplace_back(Mip::ArmPosScore{pos, score});
 	}
+	//best match first, ties go to the position closest to the barcode
+	std::stable_sort(ret.begin(), ret.end(), [](const ArmPosScore & a, const ArmPosScore & b){
+		return a.score_ > b.score_;
+	});
 	return ret;
 }
 
@@ -324,10 +341,10 @@ std::vector<Mip::ArmPosScore> Mip::getPossibleLigArmPos(const seqInfo & read) co
 	std::vector<Mip::ArmPosScore> ret;
 	std::vector<size_t> positions;
 	if (wiggleRoomArm_ + ligBarcodeLen_ + ligationArm_.length() < len(read)) {
-
+		//the arm can end anywhere from right before the barcode up to wiggleRoomArm_ bases earlier
 		positions = ligationArmMotObj_.findPositionsFull(read.seq_, allowableErrors_,
 				len(read) - (wiggleRoomArm_ + ligBarcodeLen_ + ligationArm_.length()),
-				len(read) - (wiggleRoomArm_ + ligBarcodeLen_));
+				len(read) - ligBarcodeLen_);
 
 
 		for(const auto pos : positions){
@@ -335,6 +352,11 @@ std::vector<Mip::ArmPosScore> Mip::getPossibleLigArmPos(const seqInfo & read) co
 			ret.emplace_back(Mip::ArmPosScore{pos, score});
 		}
 	}
+	//best match first, ties go to the position closest to the barcode (the last one)
+	std::reverse(ret.begin(), ret.end());
+	std::stable_sort(ret.begin(), ret.end(), [](const ArmPosScore & a, const ArmPosScore & b){
+		return a.score_ > b.score_;
+	});
 	return ret;
 }
 
