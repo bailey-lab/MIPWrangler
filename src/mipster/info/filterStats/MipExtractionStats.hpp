@@ -65,6 +65,15 @@ public:
 	table outputContentsJustTargets(const MipCollection & mips);
 	table outputContentsSummary(const MipCollection & mips);
 	static std::string getNameForCase(SinlgeMipExtractInfo::extractCase eCase);
+
+	uint32_t totalUnmatched() const { return totalUnmatched_; }
+	uint32_t indeterminate() const { return indeterminate_; }
+	uint32_t smallFragmentCount() const { return smallFragmentCount_; }
+	/**@brief the stats for a target, nullptr if no reads were assigned to it */
+	const SinlgeMipExtractInfo * getStatFor(const std::string & name) const {
+		auto search = stats_.find(name);
+		return stats_.end() == search ? nullptr : &search->second;
+	}
 };
 
 

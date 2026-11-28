@@ -58,6 +58,13 @@ public:
 	VecStr toVecStr() const;
 	static VecStr toVecStrHeader(uint32_t minLen, const std::string & qualCheckStr);
 	uint32_t getTotal() const;
+
+	uint32_t good() const { return good_; }
+	uint32_t failedMinLen() const { return failedMinLen_; }
+	uint32_t failedQual() const { return failedQual_; }
+	uint32_t failedLig() const { return failedLig_; }
+	uint32_t containsNs() const { return containsNs_; }
+	uint32_t badStitch() const { return badStitch_; }
 };
 
 }
