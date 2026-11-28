@@ -23,10 +23,11 @@ Also though MIPWrangler does not use cmake, several of the libraries it uses do 
 The install.sh script will download other c++ libraries and compile them and then compile MIPWrangler. 
 
 ```bash
-git clone https://github.com/bailey-lab/MIPWrangler.git   
+#--recursive also gets the cppSetupTools submodule (configure.py and setup.py fetch it too if it's missing)
+git clone --recursive https://github.com/bailey-lab/MIPWrangler.git   
 cd MIPWrangler  
-./install.sh
-make   
+#number of CPUs to build with
+./install.sh 7
 ```
 
 To add MIPWrangler to path

@@ -8,6 +8,8 @@ fi
 #make sure on the master branch and then pull for any new commits
 git checkout develop
 git pull
+#check out the cppSetupTools version this commit uses
+git submodule update --init
 #re-run install
 ./configure.py
 rm -fr external/local/SeekDeep external/local/njhseq/ external/local/seqServer/ external/local/TwoBit/ external/local/njhcpp/
