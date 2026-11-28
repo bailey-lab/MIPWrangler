@@ -14,7 +14,7 @@ Publications:  Aydemir O, et al. (2018) Drug-Resistance and Population Structure
  See installing tab on [http://baileylab.brown.edu/MIPWrangler/](http://baileylab.brown.edu/MIPWrangler/) for full details for installing for each operating system. 
  
 ## Dependecnies
-Need to have a c++ compiler, by default g++-7 (Ubuntu,RedHat) and clang++ (MAC OS). The install scripts use python3 which will also be needed for the install steps.  
+Need to have a C++17 compiler, by default g++ on Linux (gcc 13 on Ubuntu 24.04) and clang++ on macOS, can be changed with -CC and -CXX to ./configure.py or the CC and CXX environment variables. The install scripts use python3 which will also be needed for the install steps.  
 
 Also though MIPWrangler does not use cmake, several of the libraries it uses do depend on cmake so it needs to be present.  
 
