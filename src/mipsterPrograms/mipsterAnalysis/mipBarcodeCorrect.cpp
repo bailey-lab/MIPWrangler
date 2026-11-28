@@ -39,24 +39,6 @@ namespace njhseq {
 
 
 
-/**@brief A seed for down sampling that only depends on the given seed, sample and target (std::hash differs between platforms, FNV-1a doesn't)
- */
-uint64_t stableDownSampleSeed(uint64_t seed, const std::string & sample, const std::string & target){
-	uint64_t hash = 14695981039346656037ULL;
-	auto add = [&hash](const std::string & str){
-		for(const auto c : str){
-			hash ^= static_cast<uint8_t>(c);
-			hash *= 1099511628211ULL;
-		}
-		hash ^= 0xff;
-		hash *= 1099511628211ULL;
-	};
-	add(estd::to_string(seed));
-	add(sample);
-	add(target);
-	return hash;
-}
-
 void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 		const SetUpMaster & mipMaster, aligner & alignerObj,
 		const SeqSetUpPars & setUpPars,
@@ -117,114 +99,24 @@ void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 					".tab.txt", false, true);
 			//barcodeFile << "Barcode\treadCnt\tfilePos" << std::endl;
 			barcodeFile << "Barcode\treadCnt" << "\n";
-			BarcodeFilterStats::BarcodeFilterStat tarStat(mipName, mipSampName.mipFam_);
-			const auto & mip = mipMaster.mips_->mips_.at(mipName);
-			//first pass: count the reads in each extension barcode family
-			std::map<std::string, uint32_t> extBarReadCounts;
-			{
+			auto forEachRead = [&options](const std::function<void(MippedRead &)> & func){
 				MippedRead seq;
 				SeqInput reader(options);
 				reader.openIn();
 				while(reader.readNextRead(seq)){
-					++tarStat.initial_;
-					++extBarReadCounts[mip.determineExtBarcode(seq.seqBase_).extBar_];
+					func(seq);
 				}
-			}
-			//down sample by whole barcode families, so the families that are kept keep all their reads;
-			//families are taken in a random order (seeded by the seed, sample and target so it's reproducible)
-			//until at least downSampleAmount_ reads are kept
-			std::unordered_set<std::string> extBarsKept;
-			const bool downSampling = !pars.doNotDownSample_ && tarStat.initial_ > pars.downSampleAmount_;
-			if (downSampling) {
-				std::vector<std::pair<std::string, uint32_t>> fams(extBarReadCounts.begin(), extBarReadCounts.end());
-				std::mt19937_64 gen(stableDownSampleSeed(pars.seed_, pars.sampleName, mipName));
-				std::shuffle(fams.begin(), fams.end(), gen);
-				uint64_t kept = 0;
-				for (const auto & fam : fams) {
-					if (kept >= pars.downSampleAmount_) {
-						tarStat.downSampledOut_ += fam.second;
-					} else {
-						kept += fam.second;
-						extBarsKept.emplace(fam.first);
-					}
-				}
-			}
-
-			//key1 ext bar, key2 lig bar, sorted so the barcodes are processed in the same order on every platform
-			std::map<std::string,
-					std::map<std::string,
-							std::vector<std::shared_ptr<MippedRead>>> >sameBarcodes;
-			uint32_t readCount = 0;
-			MippedRead seq;
-			//determine barcodes
-			{
-				SeqInput reader(options);
-				reader.openIn();
-				while(reader.readNextRead(seq)){
-					++readCount;
-					if (setUpPars.debug_) {
-						std::cout << "\rCurrently on " << readCount << " of " << tarStat.initial_
-											<< " for " << mipName;
-						std::cout.flush();
-					}
-					//this will both determine the barcodes and trim off the barcodes and the arms
-					seq.barInfo_ = std::make_shared<BarcodeInfo>(mip.determineBarcodesTrim(seq.seqBase_));
-					if(downSampling && !njh::in(seq.barInfo_->extBar_, extBarsKept)){
-						continue;
-					}
-					sameBarcodes[seq.barInfo_->extBar_][seq.barInfo_->ligBar_].push_back(std::make_shared<MippedRead>(seq));
-				}
-			}
-			if (setUpPars.debug_) {
-				std::cout << std::endl;
-			}
-			std::vector<std::vector<std::shared_ptr<MippedRead>>>readsPerBarcode;
-			for (const auto & extBar : sameBarcodes) {
-				if (setUpPars.debug_) {
-					std::cout << "Currently on extension barcode: " << extBar.first
-							<< " which has " << extBar.second.size() << " ligation barcode(s)"
-							<< std::endl;
-				}
-				// if all second barcodes are the same just emplace the reads
-				filterOnMultipleLigBar(extBar.second, readsPerBarcode, tarStat);
-			}
-			for (const auto & barReads : readsPerBarcode) {
-				auto correctedRead = filterWithBarcodeCoverage(barReads, alignerObj,
-						setUpPars, pars, tarStat);
-				tarStat.final_ += correctedRead->seqBase_.cnt_;
-				tarStat.barCoverage_.push_back(std::round(correctedRead->seqBase_.cnt_));
-				std::shared_ptr<MippedRead> topRead = std::make_shared<MippedRead>(
-						seqInfo(correctedRead->seqBase_.name_, correctedRead->seqBase_.seq_,
-								correctedRead->seqBase_.qual_));
-				topRead->barInfo_ = std::make_shared<BarcodeInfo>(
-						*(correctedRead->barInfo_));
-				topRead->seqBase_.name_ = njh::pasteAsStr(mipCorrectedNumber,
-						"[samp=",pars.sampleName, ";",
-						"mipTar=", mipName, ";",
-						"mipFam=", mipSampName.mipFam_,";",
-						"bar=", topRead->barInfo_->fullBar_, ";",
-						"readCnt=",correctedRead->seqBase_.cnt_, "]");
-				topRead->updateName();
-				topRead->appendName(
-						"_R" + estd::to_string(correctedRead->seqBase_.cnt_));
-				++mipCorrectedNumber;
-				if (!topRead->barInfo_->ligBar_.empty()) {
-					ligBarCounter.increaseCountByString(topRead->barInfo_->ligBar_,
-							correctedRead->seqBase_.cnt_);
-				}
-				extBarCounter.increaseCountByString(topRead->barInfo_->extBar_,
-						correctedRead->seqBase_.cnt_);
-				barcodeFile << topRead->barInfo_->fullBar_ << "\t"
-						<< correctedRead->seqBase_.cnt_ << "\n";
-				/*barcodeFile << topRead->barInfo_->fullBar_ << "\t"
-						<< correctedRead->seqBase_.cnt_ << "\t" << writer.tellpPri()
-						<< std::endl;*/
-				writer.writeNoCheck(topRead);
-				if (setUpPars.debug_) {
-					std::cout << "Done Adding barcode: "
-							<< correctedRead->barInfo_->fullBar_ << std::endl;
-				}
-			}
+			};
+			auto tarStat = correctBarcodesForTarget(forEachRead, mipMaster.mips_->mips_.at(mipName),
+					mipSampName.mipFam_, alignerObj, setUpPars, pars, mipCorrectedNumber,
+					[&](const std::shared_ptr<MippedRead> & topRead, double readCnt){
+						if (!topRead->barInfo_->ligBar_.empty()) {
+							ligBarCounter.increaseCountByString(topRead->barInfo_->ligBar_, readCnt);
+						}
+						extBarCounter.increaseCountByString(topRead->barInfo_->extBar_, readCnt);
+						barcodeFile << topRead->barInfo_->fullBar_ << "\t" << readCnt << "\n";
+						writer.writeNoCheck(topRead);
+					});
 			if(pars.develop_){
 				if (mipMaster.mips_->mips_.at(mipName).ligBarcodeLen_ > 0) {
 					OutputStream ligBarCompOutFile(

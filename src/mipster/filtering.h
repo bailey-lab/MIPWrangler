@@ -26,5 +26,6 @@
 
 
 #include "mipster/filtering/filtering.hpp"
+#include "mipster/filtering/BarcodeCorrector.hpp"
 
 
