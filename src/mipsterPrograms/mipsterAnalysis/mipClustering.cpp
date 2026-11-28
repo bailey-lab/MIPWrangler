@@ -119,7 +119,7 @@ std::vector<identicalCluster> collapseIdenticalReadsForBarCorrectedReads(
 				MetaDataInName subSeqMeta(subSeq->seqBase_.name_);
 				readCountsPerReads.emplace_back(subSeqMeta.getMeta<uint32_t>("readCnt"));
 				// readTotal+= readCountsPerReads.back();
-				if(maxReadCount > readCountsPerReads.back()){
+				if(readCountsPerReads.back() > maxReadCount){
 					maxReadCount = readCountsPerReads.back();
 					bestSeqPositions.clear();
 					bestSeqPositions.emplace_back(subSeqPos);
