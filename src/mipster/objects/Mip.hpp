@@ -78,6 +78,10 @@ public:
 	void setMinCaptureLength(uint32_t min_capture_length);
 
 	[[nodiscard]] std::vector<ArmPosScore> getPossibleExtArmPos(const seqInfo & read) const;
+	/**@brief A fast check (no allocations) of whether getPossibleExtArmPos(read) would find anything, gives the same answer
+	 *
+	 */
+	[[nodiscard]] bool hasPossibleExtArm(const std::string & seq) const;
 	[[nodiscard]] std::vector<ArmPosScore> getPossibleLigArmPos(const seqInfo & read) const;
 	[[nodiscard]] std::vector<ArmPosScore> getPossibleLigArmPosFront(const seqInfo & read) const;
 

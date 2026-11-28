@@ -48,6 +48,7 @@ class mipsterAnalysisRunner : public njh::progutils::ProgramRunner {
 	static int mipExtractByArmMultiple(const njh::progutils::CmdArgs & inputCommands);
 	static int mipProcessSample(const njh::progutils::CmdArgs & inputCommands);
 	static int mipPopulationClusteringBatch(const njh::progutils::CmdArgs & inputCommands);
+	static int mipMergeBatches(const njh::progutils::CmdArgs & inputCommands);
 
 	//mipSetup, mipExtractByArm, mipExtractByArmMultiple
 	static int mipIllumExtractByArmAndFilter(const njh::progutils::CmdArgs & inputCommands);

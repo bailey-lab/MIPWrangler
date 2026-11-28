@@ -195,6 +195,11 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 	for (const auto & mip : allMipTargets) {
 		ret.pairStitchingCounts_[mip] = PairedReadProcessor::ProcessedResultsCounts{};
 	}
+	std::vector<const Mip *> targetMips;
+	targetMips.reserve(allMipTargets.size());
+	for (const auto & mKey : allMipTargets) {
+		targetMips.emplace_back(&mips.mips_.at(mKey));
+	}
 	for(const auto & sampleIOOpt : sampleIOOpts){
 		SeqIO readerOpt(sampleIOOpt);
 		readerOpt.openIn();
@@ -222,8 +227,11 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 			//ordered by mip name so ties and the fallback for reads with only an extension arm match are the same on every platform
 			std::map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
 			std::map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
-			for (const auto & mKey : allMipTargets) {
-				const auto & mip = mips.mips_.at(mKey);
+			for (const auto * mipPtr : targetMips) {
+				const auto & mip = *mipPtr;
+				if (!mip.hasPossibleExtArm(seq.seqBase_.seq_)) {
+					continue;
+				}
 				auto armPosMotif = mip.getPossibleExtArmPos(seq.seqBase_);
 				if (!armPosMotif.empty()) {
 					possibleExtArms.emplace(mip.name_, armPosMotif);

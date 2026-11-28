@@ -1,0 +1,378 @@
+/*
+ * mipMergeBatches.cpp
+ *
+ *  Last step of the slim pipeline: join the per sample stats of mipProcessSample and the tables of each
+ *  mipPopulationClusteringBatch into the final tables, and write a PMO of the results.
+ */
+
+// MIPWrangler - A library for analyzing sequence data from molecular inversion probe analysis
+// Copyright (C) 2012-2018 Nicholas Hathaway <nicholas.hathaway@umassmed.edu>,
+//
+// This file is part of MIPWrangler.
+//
+// MIPWrangler is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// MIPWrangler is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with MIPWrangler.  If not, see <http://www.gnu.org/licenses/>.
+//
+#include "mipsterAnalysisRunner.hpp"
+#include "mipsterAnalysisSetUp.hpp"
+#include <njhseq/objects/BioDataObject/pmo/pmoUtils.hpp>
+
+namespace njhseq {
+
+namespace {
+
+/**@brief concatenate tab delimited files with the same header, keeping the header once
+ *
+ * @return the number of data lines
+ */
+uint64_t concatenateTables(const std::vector<bfs::path> & inputs, const OutOptions & outOpts) {
+	OutputStream out(outOpts);
+	std::string header;
+	uint64_t lines = 0;
+	for (const auto & fnp : inputs) {
+		if (njh::files::isFileEmpty(fnp)) {
+			continue;
+		}
+		InputStream in { InOptions(fnp) };
+		std::string line;
+		bool first = true;
+		while (njh::files::crossPlatGetline(in, line)) {
+			if (first) {
+				first = false;
+				if (header.empty()) {
+					header = line;
+					out << header << "\n";
+				} else if (header != line) {
+					throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", fnp, " has a different header than the files before it") };
+				}
+				continue;
+			}
+			if (!line.empty()) {
+				out << line << "\n";
+				++lines;
+			}
+		}
+	}
+	return lines;
+}
+
+std::vector<bfs::path> filesEndingWith(const bfs::path & dir, const std::string & ending) {
+	std::vector<bfs::path> ret;
+	for (const auto & f : njh::files::listAllFiles(dir, false, { std::regex { ".*" + njh::replaceString(ending, ".", "\\.") + "$" } })) {
+		ret.emplace_back(f.first);
+	}
+	njh::sort(ret);
+	return ret;
+}
+
+uint32_t toU32(const std::string & str) {
+	return static_cast<uint32_t>(std::llround(std::stod(str)));
+}
+
+}  // namespace
+
+int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & inputCommands) {
+	bfs::path batchDir = "";
+	bfs::path perSampleDir = "";
+	bfs::path mipArmsFnp = "";
+	bfs::path outDir = "";
+	bfs::path samplesMeta = "";
+	std::string sampleMetaCol = "sample";
+	std::string panelName = "";
+	bool overWrite = false;
+	bool noPmo = false;
+	mipsterAnalysisSetUp setUp(inputCommands);
+	setUp.description_ = "Merge the per sample stats of mipProcessSample and the tables of the mipPopulationClusteringBatch batches into final tables and a PMO; "
+			"writes allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz and PMO.json.gz to --outDir";
+	setUp.processVerbose();
+	setUp.processDebug();
+	setUp.setOption(batchDir, "--batchDir", "Directory with the <batch>.allInfo.tab.txt.gz and <batch>.sampleClusters.tab.txt.gz files of mipPopulationClusteringBatch", true);
+	setUp.setOption(perSampleDir, "--perSampleDir", "Directory with the <sample>.targetStats.tsv and <sample>.sampleStats.tsv files of mipProcessSample", true);
+	setUp.setOption(mipArmsFnp, "--mipArmsFilename", "Name of the mip arms file", true);
+	setUp.setOption(outDir, "--outDir", "Directory to write the final files to (created if needed)", true);
+	setUp.setOption(samplesMeta, "--samplesMeta", "A table of meta data for the samples to add to the PMO's specimen info");
+	setUp.setOption(sampleMetaCol, "--samplesMetaSampleCol", "The column in --samplesMeta with the sample names");
+	setUp.setOption(panelName, "--pmoPanelName", "Panel name for the PMO, default is the mipset column values of the arms file joined by _");
+	setUp.setOption(noPmo, "--noPmo", "Don't write the PMO");
+	setUp.setOption(overWrite, "--overWrite", "Overwrite the output files if they exist");
+	setUp.finishSetUp(std::cout);
+
+	njh::files::makeDirP(njh::files::MkdirPar(outDir));
+	auto outOpts = [&](const std::string & name) {
+		OutOptions opts(njh::files::make_path(outDir, name));
+		opts.overWriteFile_ = overWrite;
+		if (opts.outExists() && !overWrite) {
+			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", opts.outName(), " already exists, use --overWrite to overwrite") };
+		}
+		return opts;
+	};
+	const auto allInfoOpts = outOpts("allInfo.tab.txt.gz");
+	const auto sampleClustersOpts = outOpts("sampleClusters.tab.txt.gz");
+	const auto targetStatsOpts = outOpts("targetStats.tsv.gz");
+	const auto sampleStatsOpts = outOpts("sampleStats.tsv.gz");
+	const auto pmoOpts = outOpts("PMO.json.gz");
+
+	Json::Value log;
+	log["command"] = inputCommands.commandLine_;
+	log["allInfoRows"] = njh::json::toJson(concatenateTables(filesEndingWith(batchDir, ".allInfo.tab.txt.gz"), allInfoOpts));
+	log["sampleClustersRows"] = njh::json::toJson(concatenateTables(filesEndingWith(batchDir, ".sampleClusters.tab.txt.gz"), sampleClustersOpts));
+	log["targetStatsRows"] = njh::json::toJson(concatenateTables(filesEndingWith(perSampleDir, ".targetStats.tsv"), targetStatsOpts));
+	log["sampleStatsRows"] = njh::json::toJson(concatenateTables(filesEndingWith(perSampleDir, ".sampleStats.tsv"), sampleStatsOpts));
+	if (noPmo) {
+		return 0;
+	}
+
+	// ---- PMO
+	using namespace pmo;
+	MipCollection mips(mipArmsFnp, 6);
+	PortableMicrohaplotypeObject pmoObj;
+	pmoObj.pmo_header_.pmo_version_ = PMO_SCHEMA_VERSION;
+	pmoObj.pmo_header_.creation_date_ = njh::getCurrentDate();
+	PmoGenerationMethod genMethod;
+	genMethod.program_name_ = "MIPWrangler";
+	genMethod.program_version_ = "1.2.1-dev";
+	pmoObj.pmo_header_.generation_method_ = genMethod;
+
+	// targets: one per mip family, the arms are the "primers" (extension arm forward, ligation arm as in the arms file reverse)
+	auto families = mips.getMipFamilies();
+	std::unordered_map<std::string, uint32_t> targetIds;
+	std::map<std::string, std::vector<uint32_t>> targetsByMipSet;
+	for (const auto & fam : families) {
+		auto famMips = mips.getMipsForFamily(fam);
+		MipNameSorter::sort(famMips);
+		const auto & firstMip = mips.mips_.at(famMips.front());
+		TargetInfo target;
+		target.target_name_ = fam;
+		target.forward_primer_.seq_ = firstMip.extentionArm_;
+		target.reverse_primer_.seq_ = firstMip.ligationArm5_to_3prime_;
+		if (!firstMip.regionGroup_.empty()) {
+			target.gene_name_ = firstMip.regionGroup_;
+		}
+		target.extras_["mip_ids"] = famMips;
+		if (famMips.size() > 1) {
+			std::vector<nlohmann::json> alternatives;
+			for (const auto & mipName : famMips) {
+				const auto & m = mips.mips_.at(mipName);
+				alternatives.emplace_back(nlohmann::json { { "mip_id", mipName }, { "extension_arm", m.extentionArm_ }, { "ligation_arm", m.ligationArm5_to_3prime_ } });
+			}
+			target.extras_["probe_arms"] = alternatives;
+			target.target_attributes_ = std::vector<std::string> { "multiple_probe_arms" };
+		}
+		targetIds[fam] = pmoObj.target_info_.size();
+		targetsByMipSet[firstMip.mipSet_].emplace_back(pmoObj.target_info_.size());
+		pmoObj.target_info_.emplace_back(target);
+	}
+	PanelInfo panel;
+	VecStr mipSets = getVectorOfMapKeys(targetsByMipSet);
+	panel.panel_name_ = panelName.empty() ? njh::conToStr(mipSets, "_") : panelName;
+	for (const auto & mipSet : targetsByMipSet) {
+		ReactionInfo reaction;
+		reaction.reaction_name_ = mipSet.first.empty() ? std::string("full") : mipSet.first;
+		reaction.panel_targets_ = mipSet.second;
+		panel.reactions_.emplace_back(reaction);
+	}
+	pmoObj.panel_info_.emplace_back(panel);
+
+	// samples: every sample that went through mipProcessSample
+	table sampleStats(sampleStatsOpts.outName(), "\t", true);
+	VecStr samples;
+	std::unordered_map<std::string, uint32_t> sampleTotals;
+	for (const auto & row : sampleStats) {
+		samples.emplace_back(row[sampleStats.getColPos("sample")]);
+		sampleTotals[samples.back()] = toU32(row[sampleStats.getColPos("totalPairs")]);
+	}
+	njh::sort(samples);
+	std::unordered_map<std::string, uint32_t> libIds;
+	for (const auto & samp : samples) {
+		SpecimenInfo specimen;
+		specimen.specimen_name_ = samp;
+		LibrarySampleInfo lib;
+		lib.library_sample_name_ = samp;
+		lib.specimen_id_ = pmoObj.specimen_info_.size();
+		lib.panel_id_ = 0;
+		libIds[samp] = pmoObj.library_sample_info_.size();
+		pmoObj.specimen_info_.emplace_back(specimen);
+		pmoObj.library_sample_info_.emplace_back(lib);
+	}
+
+	// haplotypes
+	table allInfo(allInfoOpts.outName(), "\t", true);
+	//target -> popUID -> seq
+	std::map<std::string, std::map<std::string, std::string>> popSeqs;
+	//sample -> target -> popUID -> (reads, umis)
+	std::map<std::string, std::map<std::string, std::map<std::string, std::pair<uint32_t, uint32_t>>>> detected;
+	//sample -> target -> (input reads, input umis, final reads, final umis, chimera reads, chimera umis, low freq reads, low freq umis)
+	std::map<std::string, std::map<std::string, std::array<uint32_t, 8>>> popStages;
+	if (!allInfo.content_.empty()) {
+		for (const auto & row : allInfo) {
+			const auto & target = row[allInfo.getColPos("p_targetName")];
+			const auto & samp = row[allInfo.getColPos("s_Sample")];
+			const auto & popUID = row[allInfo.getColPos("h_popUID")];
+			popSeqs[target][popUID] = row[allInfo.getColPos("h_seq")];
+			auto & counts = detected[samp][target][popUID];
+			counts.first += toU32(row[allInfo.getColPos("c_readCnt")]);
+			counts.second += toU32(row[allInfo.getColPos("c_barcodeCnt")]);
+			popStages[samp][target] = std::array<uint32_t, 8> {
+				toU32(row[allInfo.getColPos("s_inputTotalReadCnt")]), toU32(row[allInfo.getColPos("s_inputTotalBarcodeCnt")]),
+				toU32(row[allInfo.getColPos("s_usedTotalReadCnt")]), toU32(row[allInfo.getColPos("s_usedTotalBarcodeCnt")]),
+				toU32(row[allInfo.getColPos("s_chiTotalReadCnt")]), toU32(row[allInfo.getColPos("s_chiTotalBarcodeCnt")]),
+				toU32(row[allInfo.getColPos("s_lowFreqTotalReadCnt")]), toU32(row[allInfo.getColPos("s_lowFreqTotalBarcodeCnt")]) };
+		}
+	}
+	//popUIDs are <target>.<number>, keep them in number order
+	auto popUIDOrder = [](const std::string & a, const std::string & b) {
+		auto aNum = a.substr(a.rfind('.') + 1);
+		auto bNum = b.substr(b.rfind('.') + 1);
+		auto allDigits = [](const std::string & str) { return !str.empty() && std::all_of(str.begin(), str.end(), ::isdigit); };
+		if (allDigits(aNum) && allDigits(bNum) && aNum != bNum) {
+			return std::stoul(aNum) < std::stoul(bNum);
+		}
+		return a < b;
+	};
+	std::unordered_map<std::string, uint32_t> mhapTargetIds;
+	std::unordered_map<std::string, std::unordered_map<std::string, uint32_t>> mhapIds;
+	for (const auto & fam : families) {
+		auto search = popSeqs.find(fam);
+		if (popSeqs.end() == search) {
+			continue;
+		}
+		RepresentativeMicrohaplotypesForTarget repTarget;
+		repTarget.target_id_ = targetIds.at(fam);
+		VecStr uids = getVectorOfMapKeys(search->second);
+		std::sort(uids.begin(), uids.end(), popUIDOrder);
+		for (const auto & uid : uids) {
+			RepresentativeMicrohaplotype rep;
+			rep.seq_ = search->second.at(uid);
+			rep.microhaplotype_name_ = uid;
+			mhapIds[fam][uid] = repTarget.microhaplotypes_.size();
+			repTarget.microhaplotypes_.emplace_back(rep);
+		}
+		mhapTargetIds[fam] = pmoObj.representative_microhaplotypes_.targets_.size();
+		pmoObj.representative_microhaplotypes_.targets_.emplace_back(repTarget);
+	}
+	DetectedMicrohaplotypes detectedMhaps;
+	for (const auto & samp : samples) {
+		auto search = detected.find(samp);
+		if (detected.end() == search) {
+			continue;
+		}
+		DetectedMicrohaplotypesForSample sampleRes;
+		sampleRes.library_sample_id_ = libIds.at(samp);
+		for (const auto & fam : families) {
+			auto famSearch = search->second.find(fam);
+			if (search->second.end() == famSearch) {
+				continue;
+			}
+			DetectedMicrohaplotypesForTarget targetRes;
+			targetRes.mhaps_target_id_ = mhapTargetIds.at(fam);
+			VecStr uids = getVectorOfMapKeys(famSearch->second);
+			std::sort(uids.begin(), uids.end(), popUIDOrder);
+			for (const auto & uid : uids) {
+				MicrohaplotypeForTarget mhap;
+				mhap.mhap_id_ = mhapIds.at(fam).at(uid);
+				mhap.reads_ = famSearch->second.at(uid).first;
+				mhap.umis_ = famSearch->second.at(uid).second;
+				targetRes.mhaps_.emplace_back(mhap);
+			}
+			sampleRes.target_results_.emplace_back(targetRes);
+		}
+		detectedMhaps.library_samples_.emplace_back(sampleRes);
+	}
+	pmoObj.detected_microhaplotypes_.emplace_back(detectedMhaps);
+
+	// read counts by stage, by sample and family
+	//sample -> family -> per stage (reads, umis)
+	std::map<std::string, std::map<std::string, std::map<std::string, std::array<uint64_t, 2>>>> stageCounts;
+	{
+		table targetStats(targetStatsOpts.outName(), "\t", true);
+		for (const auto & row : targetStats) {
+			auto & fam = stageCounts[row[targetStats.getColPos("sample")]][row[targetStats.getColPos("mipFamily")]];
+			const auto assigned = toU32(row[targetStats.getColPos("pairsAssigned")]);
+			fam["pairs_assigned_to_target"][0] += assigned;
+			fam["pairs_stitched"][0] += assigned - toU32(row[targetStats.getColPos("badStitch")]);
+			fam["reads_passed_qc"][0] += toU32(row[targetStats.getColPos("passedQC")]);
+			fam["barcode_consensus"][0] += toU32(row[targetStats.getColPos("bc_consensusReads")]);
+			fam["barcode_consensus"][1] += toU32(row[targetStats.getColPos("bc_consensusUmis")]);
+		}
+		table sampleClusters(sampleClustersOpts.outName(), "\t", true);
+		if (!sampleClusters.content_.empty()) {
+			for (const auto & row : sampleClusters) {
+				auto & counts = stageCounts[row[sampleClusters.getColPos("s_Sample")]][row[sampleClusters.getColPos("p_name")]]["contamination_filtered"];
+				counts[0] += toU32(row[sampleClusters.getColPos("reads")]);
+				counts[1] += toU32(row[sampleClusters.getColPos("barcodes")]);
+			}
+		}
+	}
+	ReadCountsByStage readCounts;
+	const VecStr stageOrder { "pairs_assigned_to_target", "pairs_stitched", "reads_passed_qc", "barcode_consensus", "contamination_filtered" };
+	for (const auto & samp : samples) {
+		ReadCountsByStageForLibrarySample libCounts;
+		libCounts.library_sample_id_ = libIds.at(samp);
+		libCounts.total_raw_count_ = sampleTotals.at(samp);
+		std::vector<ReadCountsByStageForTarget> targetCounts;
+		auto sampSearch = stageCounts.find(samp);
+		for (const auto & fam : families) {
+			if (stageCounts.end() == sampSearch || !njh::in(fam, sampSearch->second)) {
+				continue;
+			}
+			const auto & famCounts = sampSearch->second.at(fam);
+			ReadCountsByStageForTarget tarCounts;
+			tarCounts.target_id_ = targetIds.at(fam);
+			for (const auto & stage : stageOrder) {
+				StageReadCounts stageCount;
+				stageCount.stage_ = stage;
+				auto stageSearch = famCounts.find(stage);
+				stageCount.reads_ = famCounts.end() == stageSearch ? 0 : stageSearch->second[0];
+				if ("barcode_consensus" == stage || "contamination_filtered" == stage) {
+					stageCount.extras_["umis"] = famCounts.end() == stageSearch ? 0 : stageSearch->second[1];
+				}
+				tarCounts.stages_.emplace_back(stageCount);
+			}
+			std::array<uint32_t, 8> pop { 0, 0, 0, 0, 0, 0, 0, 0 };
+			auto popSampSearch = popStages.find(samp);
+			if (popStages.end() != popSampSearch && njh::in(fam, popSampSearch->second)) {
+				pop = popSampSearch->second.at(fam);
+			}
+			StageReadCounts finalStage;
+			finalStage.stage_ = "in_final_haplotypes";
+			finalStage.reads_ = pop[2];
+			finalStage.extras_["umis"] = pop[3];
+			finalStage.extras_["excluded_chimeras_reads"] = pop[4];
+			finalStage.extras_["excluded_chimeras_umis"] = pop[5];
+			finalStage.extras_["excluded_low_frequency_reads"] = pop[6];
+			finalStage.extras_["excluded_low_frequency_umis"] = pop[7];
+			tarCounts.stages_.emplace_back(finalStage);
+			targetCounts.emplace_back(tarCounts);
+		}
+		if (!targetCounts.empty()) {
+			libCounts.read_counts_for_targets_ = targetCounts;
+		}
+		readCounts.read_counts_by_library_sample_by_stage_.emplace_back(libCounts);
+	}
+	pmoObj.read_counts_by_stage_ = std::vector<ReadCountsByStage> { readCounts };
+	if (!samplesMeta.empty()) {
+		table meta(samplesMeta, "\t", true);
+		auto res = addSpecimenMeta(pmoObj, meta, sampleMetaCol);
+		log["specimensWithMeta"] = res.specimensUpdated_;
+		log["metaSamplesNotInPmo"] = njh::json::toJson(res.metaSamplesNotInPmo_);
+	}
+	pmoObj.validate();
+	writePmo(pmoObj, pmoOpts);
+	OutOptions logOpts(njh::files::make_path(outDir, "mergeLog.json"));
+	logOpts.overWriteFile_ = true;
+	OutputStream logOut(logOpts);
+	logOut << log << std::endl;
+	return 0;
+}
+
+}  // namespace njhseq

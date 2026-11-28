@@ -337,6 +337,30 @@ std::vector<Mip::ArmPosScore> Mip::getPossibleExtArmPos(const seqInfo & read) co
 	return ret;
 }
 
+bool Mip::hasPossibleExtArm(const std::string & seq) const {
+	//the motif of a plain arm (no [..], {..} or . in it) matches a base only when it is the same letter,
+	//so counting differing characters gives the same result as the motif search
+	static const std::string motifSpecialChars = "[]{}.";
+	if (std::string::npos != extentionArm_.find_first_of(motifSpecialChars)) {
+		return !getPossibleExtArmPos(seqInfo("", seq)).empty();
+	}
+	const size_t armLen = extentionArm_.size();
+	const size_t lastStart = extBarcodeLen_ + wiggleRoomArm_;
+	for (size_t start = extBarcodeLen_; start <= lastStart && start + armLen <= seq.size(); ++start) {
+		uint32_t mismatches = 0;
+		size_t pos = 0;
+		for (; pos < armLen; ++pos) {
+			if (seq[start + pos] != extentionArm_[pos] && ++mismatches > allowableErrors_) {
+				break;
+			}
+		}
+		if (pos == armLen) {
+			return true;
+		}
+	}
+	return false;
+}
+
 std::vector<Mip::ArmPosScore> Mip::getPossibleLigArmPos(const seqInfo & read) const {
 	std::vector<Mip::ArmPosScore> ret;
 	std::vector<size_t> positions;
