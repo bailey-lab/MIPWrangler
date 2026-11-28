@@ -640,11 +640,15 @@ void mgv::getMipSeqsPostHandler(std::shared_ptr<restbed::Session> session,
 				<< "\n";
 	} else {
 		uint32_t sesUid = std::numeric_limits<uint32_t>::max();
-		//check to see if there is a session already started associated with this seq
-		if (!postData.isMember("sessionUID")) {
-			sesUid = startSeqCacheSession();
-		} else {
+		//check to see if there is a session already started associated with this seq, a closed or unknown session gets a new one
+		std::shared_ptr<SeqCache> seqCache;
+		if (postData.isMember("sessionUID")) {
 			sesUid = postData["sessionUID"].asUInt();
+			seqCache = getSeqCacheSession(sesUid);
+		}
+		if (nullptr == seqCache) {
+			sesUid = startSeqCacheSession();
+			seqCache = getSeqCacheSession(sesUid);
 		}
 		/* could select just for certain genomes here
 		 VecStr popUIDs = njh::json::jsonArrayToVec<std::string>(postData["popUIDs"],
@@ -656,8 +660,12 @@ void mgv::getMipSeqsPostHandler(std::shared_ptr<restbed::Session> session,
 		 });
 		 */
 		//make sure seqs aren't empty, viewer doesn't know how to handle that, if it isn't make sure to remove the placeholder seq if it is there
-		seqsBySession_[sesUid]->cache_.at(mipTar).ensureNonEmptyReads();
-		ret = seqsBySession_[sesUid]->getJson(mipTar);
+		{
+			//lock the session's cache while editing its records
+			auto cacheLock = seqCache->lockCache();
+			seqCache->cache_.at(mipTar).ensureNonEmptyReads();
+			ret = seqCache->getJson(mipTar);
+		}
 		ret["sessionUID"] = njh::json::toJson(sesUid);
 	}
 	auto retBody = njh::json::writeAsOneLine(ret);

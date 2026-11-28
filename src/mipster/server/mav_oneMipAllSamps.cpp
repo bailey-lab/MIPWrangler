@@ -135,21 +135,28 @@ void mav::getOneMipPopSeqsPostHandler(
 	} else {
 		uint32_t sesUid = std::numeric_limits<uint32_t>::max();
 		//check to see if there is a session already started associated with this seq, a closed or unknown session gets a new one
-		if (!postData.isMember("sessionUID") || !njh::in(postData["sessionUID"].asUInt(), seqsBySession_)) {
-			sesUid = startSeqCacheSession();
-		} else {
+		std::shared_ptr<SeqCache> seqCache;
+		if (postData.isMember("sessionUID")) {
 			sesUid = postData["sessionUID"].asUInt();
+			seqCache = getSeqCacheSession(sesUid);
+		}
+		if (nullptr == seqCache) {
+			sesUid = startSeqCacheSession();
+			seqCache = getSeqCacheSession(sesUid);
 		}
 		VecStr popUIDs = njh::json::jsonArrayToVec<std::string>(postData["popUIDs"],
 				[](const Json::Value & val) {return val.asString();});
-		seqsBySession_[sesUid]->cache_.at(mipFam).reload();
-		seqsBySession_[sesUid]->cache_.at(mipFam).toggleSeqs(
+		//lock the session's cache while editing its records
+		auto cacheLock = seqCache->lockCache();
+		auto & record = seqCache->cache_.at(mipFam);
+		record.reload();
+		record.toggleSeqs(
 				[&popUIDs](const readObject & seq) {
 					return njh::in(seq.seqBase_.getStubName(false), popUIDs);
 				});
 		//make sure seqs aren't empty, viewer doesn't know how to handle that, if it isn't make sure to remove the placeholder seq if it is there
-		seqsBySession_[sesUid]->cache_.at(mipFam).ensureNonEmptyReads();
-		ret = seqsBySession_[sesUid]->getJson(mipFam);
+		record.ensureNonEmptyReads();
+		ret = seqCache->getJson(mipFam);
 		ret["sessionUID"] = njh::json::toJson(sesUid);
 	}
 	auto retBody = njh::json::writeAsOneLine(ret);

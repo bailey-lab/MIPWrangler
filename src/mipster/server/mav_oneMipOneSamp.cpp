@@ -69,15 +69,19 @@ void mav::getMipOneSampOriginalSeqsPostHandler(std::shared_ptr<restbed::Session>
 	Json::Value ret;
 
 	std::string searchTerm = mipFam + "_" + sample + "_original";
-	if (njh::in(searchTerm, seqs_->cache_)) {
+	if (seqs_->containsRecord(searchTerm)) {
 		uint32_t sesUid = std::numeric_limits<uint32_t>::max();
 		//check to see if there is a session already started associated with this seq, a closed or unknown session gets a new one
-		if (!postData.isMember("sessionUID") || !njh::in(postData["sessionUID"].asUInt(), seqsBySession_)) {
-			sesUid = startSeqCacheSession();
-		} else {
+		std::shared_ptr<SeqCache> seqCache;
+		if (postData.isMember("sessionUID")) {
 			sesUid = postData["sessionUID"].asUInt();
+			seqCache = getSeqCacheSession(sesUid);
 		}
-		ret = seqsBySession_[sesUid]->getJson(searchTerm);
+		if (nullptr == seqCache) {
+			sesUid = startSeqCacheSession();
+			seqCache = getSeqCacheSession(sesUid);
+		}
+		ret = seqCache->getJson(searchTerm);
 		ret["sessionUID"] = njh::json::toJson(sesUid);
 	} else {
 		std::cerr << __PRETTY_FUNCTION__ << ": couldn't find " << searchTerm
@@ -118,16 +122,20 @@ void mav::getMipOneSampFinalSeqsPostHandler(std::shared_ptr<restbed::Session> se
 	Json::Value ret;
 
 	std::string searchTerm = mipFam + "_" + sample + "_final";
-	if (njh::in(searchTerm, seqs_->cache_)) {
+	if (seqs_->containsRecord(searchTerm)) {
 		writeFinalHaploFileIfNeeded(searchTerm);
 		uint32_t sesUid = std::numeric_limits<uint32_t>::max();
 		//check to see if there is a session already started associated with this seq, a closed or unknown session gets a new one
-		if (!postData.isMember("sessionUID") || !njh::in(postData["sessionUID"].asUInt(), seqsBySession_)) {
-			sesUid = startSeqCacheSession();
-		} else {
+		std::shared_ptr<SeqCache> seqCache;
+		if (postData.isMember("sessionUID")) {
 			sesUid = postData["sessionUID"].asUInt();
+			seqCache = getSeqCacheSession(sesUid);
 		}
-		ret = seqsBySession_[sesUid]->getJson(searchTerm );
+		if (nullptr == seqCache) {
+			sesUid = startSeqCacheSession();
+			seqCache = getSeqCacheSession(sesUid);
+		}
+		ret = seqCache->getJson(searchTerm);
 		ret["sessionUID"] = njh::json::toJson(sesUid);
 	} else {
 		std::cerr << __PRETTY_FUNCTION__ << ": couldn't find " << searchTerm << " Sample and Mip fam seqs not found :"
