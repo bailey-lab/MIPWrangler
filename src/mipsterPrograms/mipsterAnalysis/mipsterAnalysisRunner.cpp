@@ -52,6 +52,7 @@ mipsterAnalysisRunner::mipsterAnalysisRunner()
 					 addFunc("mipExtractByArm", mipExtractByArm, false),
 					 addFunc("mipExtractByArmMultiple", mipExtractByArmMultiple, false),
 					 addFunc("mipProcessSample", mipProcessSample, false),
+					 addFunc("mipPopulationClusteringBatch", mipPopulationClusteringBatch, false),
            },//, ,
           "MIPWranglerAnalysis") {}
 /*
