@@ -164,8 +164,9 @@ void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqI
 			}
 			//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 			// bool found = false;
-			std::unordered_map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
-			std::unordered_map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
+			//ordered by mip name so ties and the fallback for reads with only an extension arm match are the same on every platform
+			std::map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
+			std::map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
 			//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 
 			for (const auto & mKey : allMipTargets) {
@@ -658,8 +659,9 @@ void MipExtractor::extractFilterSampleForMipsPaired(const std::vector<SeqIOOptio
 				alignerObjForFamilyDet.parts_.setMaxSize(maxLen);
 			}
 			// bool found = false;
-			std::unordered_map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
-			std::unordered_map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
+			//ordered by mip name so ties and the fallback for reads with only an extension arm match are the same on every platform
+			std::map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
+			std::map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
 			for (const auto & mKey : allMipTargets) {
 				const auto & mip = mipMaster.mips_->mips_.at(mKey);
 				//check arm
