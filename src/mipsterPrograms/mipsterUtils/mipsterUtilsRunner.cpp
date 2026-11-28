@@ -38,6 +38,7 @@ namespace njhseq {
 
 mipsterUtilsRunner::mipsterUtilsRunner()
     : njh::progutils::ProgramRunner({addFunc("alignTarget", alignTargets, true),
+																		 addFunc("runMultipleCommands", runMultipleCommands, false),
 	 	 	 	 	 	 	 	 	 	 	 	 	 	 	 	 	 	 addFunc("processProcessedMips", processProcessedMips, true),
 																		 addFunc("scanForContam", scanForContam, true),
 																		 addFunc("processMipOverlapGraph", processMipOverlapGraph, false),
@@ -987,3 +988,14 @@ int mipsterUtilsRunner::createMipArmFromSelectedMips(const njh::progutils::CmdAr
 
                     
 } // namespace njhseq
+
+#include <SeekDeepPrograms/SeekDeepUtils/SeekDeepUtilsRunner.hpp>
+
+namespace njhseq {
+
+int mipsterUtilsRunner::runMultipleCommands(const njh::progutils::CmdArgs & inputCommands){
+	//SeekDeep's command runner, used by the slim pipeline's generated runAnalysis.sh
+	return SeekDeepUtilsRunner::runMultipleCommands(inputCommands);
+}
+
+}  // namespace njhseq

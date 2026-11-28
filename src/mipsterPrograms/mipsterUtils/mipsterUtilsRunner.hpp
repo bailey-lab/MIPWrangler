@@ -32,6 +32,7 @@ class mipsterUtilsRunner : public njh::progutils::ProgramRunner {
   mipsterUtilsRunner();
   
 	static int processProcessedMips(const njh::progutils::CmdArgs & inputCommands);
+	static int runMultipleCommands(const njh::progutils::CmdArgs & inputCommands);
 	static int alignTargets(const njh::progutils::CmdArgs & inputCommands);
 
 

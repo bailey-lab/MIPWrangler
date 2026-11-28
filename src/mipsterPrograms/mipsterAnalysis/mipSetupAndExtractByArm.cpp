@@ -407,6 +407,16 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(pars.wiggleRoom, "--wiggleRoom", "Amount of bases to allow the arms including barcode to be from the front of the read, used for both extraction and barcode correction");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
 	setUp.setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep the intermediate files of each step");
+	std::string pipeline = "legacy";
+	uint32_t familiesPerBatch = 64;
+	std::string processSampleArgs;
+	setUp.setOption(pipeline, "--pipeline", "Which pipeline to write scripts for: legacy (scripts/run_restOfAnalysis.sh, a directory per sample and mip) or slim (scripts/runAnalysis.sh, a few files per sample and a PMO)");
+	setUp.setOption(familiesPerBatch, "--familiesPerBatch", "For the slim pipeline, the number of mip families population clustered together in a batch");
+	setUp.setOption(processSampleArgs, "--processSampleArgs", "For the slim pipeline, extra arguments for mipProcessSample");
+	if ("legacy" != pipeline && "slim" != pipeline) {
+		setUp.failed_ = true;
+		setUp.addWarning("--pipeline should be legacy or slim, not " + pipeline);
+	}
 	bool noContamCorrection = false;
 	std::string extractionArgs;
 	std::string barcodeCorrectionArgs;
@@ -546,7 +556,9 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	goodSamples.setSamples(keys);
 	goodSamples.write(allMipsSamplesFile);
 	bfs::copy_file(pars.mipsSamplesFile,njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "original_allMipsSamplesNames.tab.txt"));
-	mipMaster.createPopClusMipDirs(pars.numThreads);
+	if ("legacy" == pipeline) {
+		mipMaster.createPopClusMipDirs(pars.numThreads);
+	}
 
 	if (nullptr != mipMaster.meta_) {
 		bfs::copy_file(mipMaster.meta_->groupingsFile_,
@@ -554,7 +566,34 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 																				 "resources", "samplesMeta.tab.txt"));
 	}
 	// set up scripts
-	{
+	if ("slim" == pipeline) {
+		MipSlimAnalysisScriptsPars scriptPars;
+		scriptPars.program = setUp.commands_.masterProgramRaw_;
+		scriptPars.masterDir = mipMaster.directoryMaster_.masterDir_;
+		scriptPars.scriptsDir = mipMaster.directoryMaster_.scriptsDir_;
+		scriptPars.numThreads = pars.numThreads;
+		scriptPars.samples = keys;
+		scriptPars.mipFamilies = mipMaster.getAllMipFamilies();
+		scriptPars.familiesPerBatch = familiesPerBatch;
+		scriptPars.noContamCorrection = noContamCorrection;
+		scriptPars.allowableErrors = pars.allowableErrors;
+		scriptPars.wiggleRoom = pars.wiggleRoom;
+		scriptPars.minCaptureLength = pars.minCaptureLength;
+		if (nullptr != mipMaster.meta_) {
+			scriptPars.samplesMeta = njh::files::make_path(mipMaster.directoryMaster_.masterDir_, "resources", "samplesMeta.tab.txt");
+		}
+		VecStr extraArgs;
+		for (const auto & args : {processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
+			if (!args.empty()) {
+				extraArgs.emplace_back(args);
+			}
+		}
+		scriptPars.processSampleArgs = njh::conToStr(extraArgs, " ");
+		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
+		scriptPars.clusteringArgs = clusteringArgs;
+		scriptPars.popClusteringArgs = popClusteringArgs;
+		writeMipSlimAnalysisScripts(scriptPars);
+	} else {
 		MipAnalysisScriptsPars scriptPars;
 		scriptPars.program = setUp.commands_.masterProgramRaw_;
 		scriptPars.masterDir = mipMaster.directoryMaster_.masterDir_;

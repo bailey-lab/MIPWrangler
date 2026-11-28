@@ -152,4 +152,99 @@ fi
 	}
 }
 
+void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
+	const auto masterDir = njh::files::normalize(pars.masterDir);
+	const auto scriptsDir = njh::files::normalize(pars.scriptsDir);
+	const auto resources = njh::files::make_path(masterDir, "resources");
+	const auto perSampleDir = njh::files::make_path(masterDir, "perSample");
+	const auto batchesDir = njh::files::make_path(masterDir, "popClusteringBatches");
+	const auto batchListsDir = njh::files::make_path(scriptsDir, "familyBatches");
+	const auto finalDir = njh::files::make_path(masterDir, "finalResults");
+	auto q = [](const bfs::path & p) { return njh::pasteAsStr("\"", p.string(), "\""); };
+	njh::files::makeDirP(njh::files::MkdirPar(batchListsDir));
+	// stage 1, one command per sample
+	{
+		OutputStream out(OutOptions(njh::files::make_path(scriptsDir, "processSampleCmds.txt")));
+		for (const auto & samp : pars.samples) {
+			out << pars.program << " mipProcessSample --sample " << samp
+					<< " --sampleInputFiles " << q(njh::files::make_path(resources, "sampleInputFiles.tab.txt"))
+					<< " --mipArmsFilename " << q(njh::files::make_path(resources, "mip_arm_id.tab.txt"))
+					<< " --outDir " << q(perSampleDir)
+					<< " --allowableErrors " << pars.allowableErrors
+					<< " --wiggleRoom " << pars.wiggleRoom
+					<< " --minCaptureLength " << pars.minCaptureLength
+					<< (pars.processSampleArgs.empty() ? std::string("") : " " + pars.processSampleArgs)
+					<< "\n";
+		}
+	}
+	// stage 2, one command per batch of families
+	{
+		OutputStream out(OutOptions(njh::files::make_path(scriptsDir, "popClusteringBatchCmds.txt")));
+		const uint32_t perBatch = std::max<uint32_t>(1, pars.familiesPerBatch);
+		uint32_t batchNum = 0;
+		for (size_t start = 0; start < pars.mipFamilies.size(); start += perBatch, ++batchNum) {
+			const auto batchName = njh::pasteAsStr("batch", njh::leftPadNumStr<uint32_t>(batchNum, (pars.mipFamilies.size() + perBatch - 1) / perBatch));
+			const auto listFnp = njh::files::make_path(batchListsDir, batchName + ".txt");
+			{
+				OutputStream listOut{OutOptions(listFnp)};
+				for (size_t pos = start; pos < std::min<size_t>(start + perBatch, pars.mipFamilies.size()); ++pos) {
+					listOut << pars.mipFamilies[pos] << "\n";
+				}
+			}
+			out << pars.program << " mipPopulationClusteringBatch --batchName " << batchName
+					<< " --families " << q(listFnp)
+					<< " --perSampleDir " << q(perSampleDir)
+					<< " --mipArmsFilename " << q(njh::files::make_path(resources, "mip_arm_id.tab.txt"))
+					<< " --outDir " << q(batchesDir)
+					<< " --numThreads " << pars.numThreads;
+			if (pars.noContamCorrection) {
+				out << " --noContamCorrection";
+			}
+			if (!pars.samplesMeta.empty()) {
+				out << " --samplesMeta " << q(pars.samplesMeta);
+			}
+			auto quoted = [](const std::string & args) { return "'" + njh::replaceString(args, "'", "'\\''") + "'"; };
+			if (!pars.contamCorrectionArgs.empty()) {
+				out << " --contamCorrectionArgs " << quoted(pars.contamCorrectionArgs);
+			}
+			if (!pars.clusteringArgs.empty()) {
+				out << " --clusteringArgs " << quoted(pars.clusteringArgs);
+			}
+			if (!pars.popClusteringArgs.empty()) {
+				out << " --popClusteringArgs " << quoted(pars.popClusteringArgs);
+			}
+			out << "\n";
+		}
+	}
+	std::stringstream run;
+	run << "# Runs the slim MIPWrangler analysis and stops at the first failure.\n";
+	run << "# 1) mipProcessSample for each sample (in parallel) -> perSample/\n";
+	run << "# 2) mipPopulationClusteringBatch for each batch of mip families (one batch at a time, each with all threads) -> popClusteringBatches/\n";
+	run << "# 3) mipMergeBatches -> finalResults/ (allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz, PMO.json.gz)\n";
+	run << "SCRIPTS=" << q(scriptsDir) << "\n";
+	run << "NUMTHREADS=${1:-" << pars.numThreads << "}\n";
+	run << R"(checkStep(){
+  if [[ $1 -ne 0 ]]; then
+    echo "[$(date '+%F %T')] FAILED: $2" >&2
+    exit 1
+  fi
+  echo "[$(date '+%F %T')] done: $2"
+}
+)";
+	run << "mkdir -p " << q(njh::files::make_path(masterDir, "logs", "processSample")) << " " << q(njh::files::make_path(masterDir, "logs", "popClusteringBatches")) << "\n";
+	run << "set +e\n";
+	run << pars.program << " runMultipleCommands --cmdFile \"${SCRIPTS}/processSampleCmds.txt\" --numThreads ${NUMTHREADS} --raw --logDir " << q(njh::files::make_path(masterDir, "logs", "processSample")) << "\n";
+	run << "checkStep $? \"mipProcessSample\"\n";
+	run << pars.program << " runMultipleCommands --cmdFile \"${SCRIPTS}/popClusteringBatchCmds.txt\" --numThreads 1 --raw --logDir " << q(njh::files::make_path(masterDir, "logs", "popClusteringBatches")) << "\n";
+	run << "checkStep $? \"mipPopulationClusteringBatch\"\n";
+	run << pars.program << " mipMergeBatches --batchDir " << q(batchesDir) << " --perSampleDir " << q(perSampleDir)
+			<< " --mipArmsFilename " << q(njh::files::make_path(resources, "mip_arm_id.tab.txt")) << " --outDir " << q(finalDir);
+	if (!pars.samplesMeta.empty()) {
+		run << " --samplesMeta " << q(pars.samplesMeta);
+	}
+	run << " --overWrite\n";
+	run << "checkStep $? \"mipMergeBatches\"\n";
+	writeScript(njh::files::make_path(scriptsDir, "runAnalysis.sh"), run.str());
+}
+
 }  // namespace njhseq
