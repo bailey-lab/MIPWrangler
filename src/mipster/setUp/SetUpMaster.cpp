@@ -74,11 +74,14 @@ bfs::path SetUpMaster::getMipSerDir() const{
 }
 
 void SetUpMaster::setMipArmFnp(const bfs::path & mipArmFnp) {
-	if(!bfs::exists(mipArmFnp)){
-		std::stringstream ss;
-		ss << "Error in " << __PRETTY_FUNCTION__ << " " << mipArmFnp
-				<< " doesn't exist" << std::endl;
-		throw std::runtime_error { ss.str() };
+	//can be several arms tables separated by commas
+	for (const auto & fnp : njh::tokenizeString(mipArmFnp.string(), ",")) {
+		if(!bfs::exists(fnp)){
+			std::stringstream ss;
+			ss << "Error in " << __PRETTY_FUNCTION__ << " " << fnp
+					<< " doesn't exist" << std::endl;
+			throw std::runtime_error { ss.str() };
+		}
 	}
 	mipArmFnp_ = mipArmFnp;
 }

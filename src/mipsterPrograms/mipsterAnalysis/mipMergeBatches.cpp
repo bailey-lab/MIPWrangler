@@ -98,7 +98,7 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	setUp.processDebug();
 	setUp.setOption(batchDir, "--batchDir", "Directory with the <batch>.allInfo.tab.txt.gz and <batch>.sampleClusters.tab.txt.gz files of mipPopulationClusteringBatch", true);
 	setUp.setOption(perSampleDir, "--perSampleDir", "Directory with the <sample>.targetStats.tsv and <sample>.sampleStats.tsv files of mipProcessSample", true);
-	setUp.setOption(mipArmsFnp, "--mipArmsFilename", "Name of the mip arms file", true);
+	setUp.setOption(mipArmsFnp, "--mipArmsFilename", "Name of the mip arms file, several can be given separated by commas (combined panels)", true);
 	setUp.setOption(outDir, "--outDir", "Directory to write the final files to (created if needed)", true);
 	setUp.setOption(samplesMeta, "--samplesMeta", "A table of meta data for the samples to add to the PMO's specimen info");
 	setUp.setOption(sampleMetaCol, "--samplesMetaSampleCol", "The column in --samplesMeta with the sample names");

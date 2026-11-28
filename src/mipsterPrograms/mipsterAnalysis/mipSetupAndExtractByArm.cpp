@@ -172,6 +172,12 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 		mipMaster.setMetaData(pars.sampleMetaFnp);
 	}
 	mipMaster.createDirStructSkeleton();
+	//write the arms (one table or several comma separated ones) as resources/mip_arm_id.tab.txt and use that from here on
+	{
+		auto combinedArmsFnp = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt");
+		MipCollection::writeCombinedArmsTable(pars.mipArmsFileName, OutOptions(combinedArmsFnp));
+		mipMaster.setMipArmFnp(combinedArmsFnp);
+	}
 	auto warnings = mipMaster.checkDirStruct();
 	if (!warnings.empty()) {
 		//the directory was just created by this run, remove it so the setup can be re-run after fixing the inputs
@@ -311,7 +317,6 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 	}
 
 	//copy over resources;
-	bfs::copy_file(pars.mipArmsFileName, njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "mip_arm_id.tab.txt"));
 	njh::files::makeDirP(njh::files::MkdirPar(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "sampleExtractInfo")));
 	std::ofstream outSamplesFoundFile;
 	openTextFile(outSamplesFoundFile,OutOptions(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "sampleExtractInfo/outSamplesFound.tab.txt")));
@@ -445,6 +450,12 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		mipMaster.setMetaData(pars.sampleMetaFnp);
 	}
 	mipMaster.createDirStructSkeleton();
+	//write the arms (one table or several comma separated ones) as resources/mip_arm_id.tab.txt and use that from here on
+	{
+		auto combinedArmsFnp = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt");
+		MipCollection::writeCombinedArmsTable(pars.mipArmsFileName, OutOptions(combinedArmsFnp));
+		mipMaster.setMipArmFnp(combinedArmsFnp);
+	}
 	auto warnings = mipMaster.checkDirStruct();
 	if (!warnings.empty()) {
 		//the directory was just created by this run, remove it so the setup can be re-run after fixing the inputs
@@ -550,7 +561,6 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 
 
 	//copy over resources;
-	bfs::copy_file(pars.mipArmsFileName, njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "mip_arm_id.tab.txt"));
 	OutputStream allMipsSamplesFile(OutOptions(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "allMipsSamplesNames.tab.txt")));
 	MipsSamplesNames goodSamples = *mipMaster.names_;
 	goodSamples.setSamples(keys);

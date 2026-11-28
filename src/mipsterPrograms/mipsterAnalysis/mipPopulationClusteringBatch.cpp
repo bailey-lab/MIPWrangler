@@ -77,7 +77,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	setUp.processVerbose();
 	setUp.processDebug();
 	setUp.setOption(perSampleDir, "--perSampleDir", "Directory with the <sample>.barcodeCorrected.fastq.gz files of mipProcessSample", true);
-	setUp.setOption(mipArmsFnp, "--mipArmsFilename", "Name of the mip arms file", true);
+	setUp.setOption(mipArmsFnp, "--mipArmsFilename", "Name of the mip arms file, several can be given separated by commas (combined panels)", true);
 	setUp.setOption(outDir, "--outDir", "Directory to write the batch's files to (created if needed)", true);
 	setUp.setOption(batchName, "--batchName", "Name of the batch, used to name the output files");
 	setUp.setOption(familiesArg, "--families", "Mip families to cluster, comma separated or a file with one per line, default is all families in the arms file");
@@ -206,7 +206,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		mipMaster.setMipsSampsNamesFnp(namesFnp);
 		mipMaster.loadMipsSampsInfo(6);
 		mipMaster.createDirStructSkeleton();
-		bfs::copy_file(mipArmsFnp, njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt"));
+		MipCollection::writeCombinedArmsTable(mipArmsFnp, OutOptions(njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt")));
 		bfs::copy_file(namesFnp, njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "allMipsSamplesNames.tab.txt"));
 		bfs::remove(namesFnp);
 		if (!samplesMeta.empty()) {

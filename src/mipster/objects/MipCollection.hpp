@@ -39,7 +39,20 @@ public:
 	 * @param mipArmIdFile The id file that holds all the info for the mips
 	 * @param allowableArmError The number of errors to allow in arms
 	 */
+	/**
+	 * @param mipArmIdFile the mip arms table, or several separated by commas (e.g. combined panels)
+	 * @param allowableArmError the number of errors allowed in the arms
+	 */
 	MipCollection(const bfs::path & mipArmIdFile, uint32_t allowableArmError);
+
+	/**@brief read one or several (comma separated) mip arms tables into one table with all their columns
+	 *
+	 * @param mipArmIdFiles the tables
+	 * @param rowSources the table each row came from
+	 */
+	static table readArmsTables(const bfs::path & mipArmIdFiles, VecStr & rowSources);
+	/**@brief write one or several (comma separated) mip arms tables as one table */
+	static void writeCombinedArmsTable(const bfs::path & mipArmIdFiles, const OutOptions & outOpts);
 
 	bfs::path mipArmIdFnp_;/**< The file info was read from*/
 	uint32_t allowableArmError_; /**< allowable error in the arms*/

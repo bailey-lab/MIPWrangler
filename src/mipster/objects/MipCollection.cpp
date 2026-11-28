@@ -137,19 +137,58 @@ VecStr MipCollection::getMipRegionsForFams(const VecStr & mipFams) const{
 }
 
 
+table MipCollection::readArmsTables(const bfs::path & mipArmIdFiles, VecStr & rowSources) {
+	VecStr neededColumns = { "mip_id", "extension_arm", "ligation_arm",
+			"mip_family", "extension_barcode_length", "ligation_barcode_length",
+			"gene_name", "mipset"};
+	auto fnps = njh::tokenizeString(mipArmIdFiles.string(), ",");
+	std::vector<table> tabs;
+	VecStr allColumns;
+	for (const auto & fnp : fnps) {
+		tabs.emplace_back(table(fnp, "whitespace", true));
+		tabs.back().checkForColumnsThrow(neededColumns, njh::pasteAsStr(__PRETTY_FUNCTION__, ", for ", fnp));
+		for (const auto & col : tabs.back().columnNames_) {
+			if (!njh::in(col, allColumns)) {
+				allColumns.emplace_back(col);
+			}
+		}
+	}
+	table ret(allColumns);
+	rowSources.clear();
+	for (const auto tabPos : iter::range(tabs.size())) {
+		const auto & tab = tabs[tabPos];
+		for (const auto & row : tab.content_) {
+			VecStr newRow;
+			for (const auto & col : allColumns) {
+				newRow.emplace_back(tab.containsColumn(col) ? row[tab.getColPos(col)] : std::string(""));
+			}
+			ret.addRow(newRow);
+			rowSources.emplace_back(fnps[tabPos]);
+		}
+	}
+	return ret;
+}
+
+void MipCollection::writeCombinedArmsTable(const bfs::path & mipArmIdFiles, const OutOptions & outOpts) {
+	VecStr rowSources;
+	auto tab = readArmsTables(mipArmIdFiles, rowSources);
+	OutputStream out(outOpts);
+	tab.outPutContents(out, "\t");
+}
+
 MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 		uint32_t allowableArmError) :mipArmIdFnp_(mipArmIdFile),
 		allowableArmError_(allowableArmError) {
 	VecStr allowableOverlapStatuses{"perfectoverlap", "r1beginsinr2", "r1endsinr2"};
-	table mipInfo(mipArmIdFile.string(), "whitespace", true);
-	VecStr neededColumns = { "mip_id", "extension_arm", "ligation_arm",
-			"mip_family", "extension_barcode_length", "ligation_barcode_length",
-			"gene_name", "mipset"};
-	mipInfo.checkForColumnsThrow(neededColumns, __PRETTY_FUNCTION__);
+	//several arms tables (combined panels) can be given separated by commas
+	VecStr rowSources;
+	table mipInfo = readArmsTables(mipArmIdFile, rowSources);
 	bool hasOverlapStatusesCol = mipInfo.containsColumn("pairOverlapStatusesAllowed");
 	bool hasMinCapLengthCol = mipInfo.containsColumn("min_capture_length");
 	std::unordered_map<std::string, std::string> mipArmsPairs; //arm pair to the mip_id that had it
-	for (const auto & row : mipInfo.content_) {
+	std::unordered_map<std::string, std::string> mipSources; //mip_id to the table it came from
+	for (const auto & rowPos : iter::range(mipInfo.content_.size())) {
+		const auto & row = mipInfo.content_[rowPos];
 		if(std::all_of(row.begin(), row.end(), [](const std::string & col){ return "" == col;})){
 			continue;
 		}
@@ -157,17 +196,18 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 		auto currentMipPair = njh::pasteAsStr(row[mipInfo.getColPos("ligation_arm")], "--", row[mipInfo.getColPos("extension_arm")]);
 		if(njh::in(currentMipPair, mipArmsPairs)){
 			std::stringstream ss;
-			ss << __PRETTY_FUNCTION__ << ", error in " << mipArmIdFile << ": " << currentMipName << " and "
-					<< mipArmsPairs[currentMipPair] << " have the same ligation and extension arms (" << currentMipPair
+			ss << __PRETTY_FUNCTION__ << ", error: " << currentMipName << " (" << rowSources[rowPos] << ") and "
+					<< mipArmsPairs[currentMipPair] << " (" << mipSources[mipArmsPairs[currentMipPair]] << ") have the same ligation and extension arms (" << currentMipPair
 					<< "), reads can't be assigned between them, remove or merge one of them" << "\n";
 			throw std::runtime_error{ss.str()};
 		}
 		if(njh::in(currentMipName, mips_)){
 			std::stringstream ss;
-			ss << "Error in: " << __PRETTY_FUNCTION__ <<  ": Collection already contains " << currentMipName << std::endl;
+			ss << "Error in: " << __PRETTY_FUNCTION__ <<  ": " << currentMipName << " is in both " << mipSources[currentMipName] << " and " << rowSources[rowPos] << std::endl;
 			throw std::runtime_error{ss.str()};
 		}
 		mipArmsPairs.emplace(currentMipPair, currentMipName);
+		mipSources.emplace(currentMipName, rowSources[rowPos]);
 		mips_[row[mipInfo.getColPos("mip_id")]] = Mip(
 				estd::stou(
 						row[mipInfo.getColPos("extension_barcode_length")]),
@@ -180,7 +220,7 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 				row[mipInfo.getColPos("gene_name")],
 				row[mipInfo.getColPos("mipset")]);
 		mips_[row[mipInfo.getColPos("mip_id")]].setAllowableErrorInArm(allowableArmError);
-		if (hasMinCapLengthCol) {
+		if (hasMinCapLengthCol && !row[mipInfo.getColPos("min_capture_length")].empty()) {
 			mips_[row[mipInfo.getColPos("mip_id")]].setMinCaptureLength(
 					njh::StrToNumConverter::stoToNum<uint32_t>(
 							row[mipInfo.getColPos("min_capture_length")]));
