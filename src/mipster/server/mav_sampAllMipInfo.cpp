@@ -72,7 +72,7 @@ void mav::getOneSampAllMipDataPostHandler(
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	const auto request = session->get_request();
 	auto sample = request->get_path_parameter("sample");
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "mipFamilies" }, __PRETTY_FUNCTION__)) {

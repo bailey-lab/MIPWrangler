@@ -64,7 +64,7 @@ void mav::getMipOneSampOriginalSeqsPostHandler(std::shared_ptr<restbed::Session>
 	auto sample = request->get_path_parameter("sample");
 	Json::Value postData;
 	if(!body.empty()){
-		postData = njh::json::parse(std::string(body.begin(), body.end()));
+		postData = bytesToJson(body);
 	}
 	Json::Value ret;
 
@@ -113,7 +113,7 @@ void mav::getMipOneSampFinalSeqsPostHandler(std::shared_ptr<restbed::Session> se
 	auto sample = request->get_path_parameter("sample");
 	Json::Value postData;
 	if(!body.empty()){
-		postData = njh::json::parse(std::string(body.begin(), body.end()));
+		postData = bytesToJson(body);
 	}
 	Json::Value ret;
 

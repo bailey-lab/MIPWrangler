@@ -495,7 +495,7 @@ void mgv::getGenomeLensPostHandler(std::shared_ptr<restbed::Session> session,
 		const restbed::Bytes & body) {
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	auto request = session->get_request();
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "genomes" }, __PRETTY_FUNCTION__)) {
@@ -542,7 +542,7 @@ void mgv::getMipRegionInfoForGenomePostHandler(std::shared_ptr<restbed::Session>
 		const restbed::Bytes & body) {
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	auto request = session->get_request();
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "genome" }, __PRETTY_FUNCTION__)) {
@@ -584,7 +584,7 @@ void mgv::getMipTarInfoForGenomePostHandler(std::shared_ptr<restbed::Session> se
 		const restbed::Bytes & body) {
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	auto request = session->get_request();
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "genome", "mipTars" }, __PRETTY_FUNCTION__)) {
@@ -630,7 +630,7 @@ void mgv::getMipSeqsPostHandler(std::shared_ptr<restbed::Session> session,
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	auto request = session->get_request();
 	auto mipTar = request->get_path_parameter("mip");
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	Json::Value ret;
 	if (!njh::in(mipTar, mipsInfo_->mipArms_->mips_)) {
 		std::cerr << __PRETTY_FUNCTION__ << " error, no matching mip to " << mipTar

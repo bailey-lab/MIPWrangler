@@ -41,7 +41,7 @@ void mav::getInitialReadStatsPostHandler(std::shared_ptr<restbed::Session> sessi
 		const restbed::Bytes & body){
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	const auto request = session->get_request();
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "samples" }, __PRETTY_FUNCTION__)) {
@@ -157,7 +157,7 @@ void mav::getInitialReadStatsPerMipTarPostHandler(
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	const auto request = session->get_request();
 	auto mipTar = request->get_path_parameter("mipTar");
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "samples" }, __PRETTY_FUNCTION__)) {
@@ -221,7 +221,7 @@ void mav::getInitialReadStatsPerSamplePostHandler(
 	auto mess = messFac_->genLogMessage(__PRETTY_FUNCTION__);
 	const auto request = session->get_request();
 	auto sample = request->get_path_parameter("sample");
-	const auto postData = njh::json::parse(std::string(body.begin(), body.end()));
+	const auto postData = bytesToJson(body);
 	njh::json::MemberChecker checker(postData);
 	Json::Value ret;
 	if (checker.failMemberCheck( { "mipTargets" }, __PRETTY_FUNCTION__)) {
