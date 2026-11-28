@@ -411,9 +411,8 @@ int mipsterAnalysisRunner::mipPopulationClusteringMultiple(
 		throw std::runtime_error { ss.str() };
 	}
 	if (infofilePaths.empty()) {
-		std::stringstream ss;
-		ss << __PRETTY_FUNCTION__ << ", error, no mip family had population clustering results, check that clustering (mipClusteringMultiple) produced output" << "\n";
-		throw std::runtime_error { ss.str() };
+		//can happen when every haplotype was filtered out (e.g. a batch of families with only low coverage), so not an error
+		std::cerr << "Warning, no mip family had population clustering results" << std::endl;
 	}
 	return 0;
 }
