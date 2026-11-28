@@ -390,20 +390,17 @@ VecStr SetUpMaster::checkDirStruct() const{
 		std::stringstream ss;
 		MipsSamplesNames names(mipsSampsNamesFnp_);
 		MipCollection mips(mipArmFnp_, 0);
-		bool fail = false;
+		VecStr missingFams;
 		for(const auto & m : names.mips_){
 			if (!mips.hasMipFamily(m)) {
-				fail = true;
-				ss << "Error, have " << m << " in "
-						<< directoryMaster_.resourceDir_.string()
-								+ "allMipsSamplesNames.tab.txt"
-						<< " but have no description for it in "
-						<< mipArmFnp_
-						<< std::endl;
+				missingFams.emplace_back(m);
 			}
 		}
-		if(fail){
-			ss << "Possible Families are: " << vectorToString(mips.mipFamilies_, ", ") << std::endl;;
+		if(!missingFams.empty()){
+			ss << "Error, " << missingFams.size() << " mip families in " << mipsSampsNamesFnp_
+					<< " have no description in " << mipArmFnp_ << ": "
+					<< njh::conToStr(missingFams, ", ") << std::endl;
+			ss << "(" << mips.mipFamilies_.size() << " mip families are described in " << mipArmFnp_ << ")" << std::endl;
 			warnings.emplace_back(ss.str());
 		}
 	}

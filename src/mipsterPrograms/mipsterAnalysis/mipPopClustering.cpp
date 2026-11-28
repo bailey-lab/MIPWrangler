@@ -160,7 +160,7 @@ void runPopClusForMip(const MipFamSamp & mipSamp,
 			std::cout << "Ending: " << samp << std::endl;
 		}
 		if (bfs::exists(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path()) && !pars.keepIntermediateFiles) {
-			njh::files::rmDirForce(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path() );
+			removeIntermediateDir(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path() );
 		}
 	}
 	//std::cout << __FILE__ << " " << __LINE__ << std::endl;
@@ -254,16 +254,16 @@ void runPopClusForMip(const MipFamSamp & mipSamp,
 	if(!pars.keepIntermediateFiles){
 		auto clustersDir = njh::files::make_path(mipFamilyDir, "population", "clusters");
 		if (bfs::exists(clustersDir) ) {
-			njh::files::rmDirForce(clustersDir);
+			removeIntermediateDir(clustersDir);
 		}
 		for (const auto & samp : foundSamples) {
 			auto excludedClustersDir = njh::files::make_path(mipFamilyDir, "samplesOutput", samp, "excluded");
 			if (bfs::exists(excludedClustersDir) ) {
-				njh::files::rmDirForce(excludedClustersDir);
+				removeIntermediateDir(excludedClustersDir);
 			}
 			auto finalInputClustersDir = njh::files::make_path(mipFamilyDir, "samplesOutput", samp, "final", "clusters");
 			if (bfs::exists(finalInputClustersDir) ) {
-				njh::files::rmDirForce(finalInputClustersDir);
+				removeIntermediateDir(finalInputClustersDir);
 			}
 		}
 	}
@@ -343,7 +343,8 @@ int mipsterAnalysisRunner::mipPopulationClusteringMultiple(
 			mipMaster.names_->mips_);
 	std::mutex logMut;
 	auto & pairingLog = logInfo["PerMip"];
-	auto runPopClusMultiMip = [&logMut,&pairingLog](njh::concurrent::LockableQueue<std::string>& mipsQueue,
+	VecStr failedMips;
+	auto runPopClusMultiMip = [&logMut,&pairingLog,&failedMips](njh::concurrent::LockableQueue<std::string>& mipsQueue,
 			const mipPopulationClusteringParsMultiple& pars,
 			const SeqSetUpPars & setUpPars,
 			const SetUpMaster & mipMaster){
@@ -351,11 +352,21 @@ int mipsterAnalysisRunner::mipPopulationClusteringMultiple(
 		while (mipsQueue.getVal(mipName)) {
 			njh::stopWatch watch;
 			auto currentSampPars = pars.createForMip(mipName);
-			runPopClusForMip(MipFamSamp(mipName, ""), mipMaster.directoryMaster_, *mipMaster.names_,
-					currentSampPars, setUpPars);
+			std::string error;
+			try {
+				runPopClusForMip(MipFamSamp(mipName, ""), mipMaster.directoryMaster_, *mipMaster.names_,
+						currentSampPars, setUpPars);
+			} catch (std::exception & e) {
+				error = e.what();
+			}
 			{
 				std::lock_guard<std::mutex> logLock(logMut);
 				auto & currentPair = pairingLog[mipName];
+				if (!error.empty()) {
+					currentPair["error"] = error;
+					std::cerr << "Error in population clustering for mip family " << mipName << ": " << error << std::endl;
+					failedMips.emplace_back(mipName);
+				}
 				currentPair["mip"] = mipName;
 				currentPair["runTime"] = watch.totalTimeFormatted(6);
 			}
@@ -390,6 +401,20 @@ int mipsterAnalysisRunner::mipPopulationClusteringMultiple(
 	allInfoTab.writeTab();
 	logInfo["totalRunTime"] = setUp.timer_.totalTimeFormatted(6);
 	logFile << logInfo;
+	logFile.close();
+	if (!failedMips.empty()) {
+		njh::sort(failedMips);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, population clustering (mipFamily) failed for " << failedMips.size()
+				<< ": " << njh::conToStr(failedMips, ", ") << "; see the errors above and the log in "
+				<< mipMaster.directoryMaster_.logsDir_ << "\n";
+		throw std::runtime_error { ss.str() };
+	}
+	if (infofilePaths.empty()) {
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, no mip family had population clustering results, check that clustering (mipClusteringMultiple) produced output" << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 	return 0;
 }
 

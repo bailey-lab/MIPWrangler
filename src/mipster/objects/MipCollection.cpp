@@ -148,7 +148,7 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 	mipInfo.checkForColumnsThrow(neededColumns, __PRETTY_FUNCTION__);
 	bool hasOverlapStatusesCol = mipInfo.containsColumn("pairOverlapStatusesAllowed");
 	bool hasMinCapLengthCol = mipInfo.containsColumn("min_capture_length");
-	std::unordered_set<std::string> mipArmsPairs;
+	std::unordered_map<std::string, std::string> mipArmsPairs; //arm pair to the mip_id that had it
 	for (const auto & row : mipInfo.content_) {
 		if(std::all_of(row.begin(), row.end(), [](const std::string & col){ return "" == col;})){
 			continue;
@@ -157,7 +157,9 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 		auto currentMipPair = njh::pasteAsStr(row[mipInfo.getColPos("ligation_arm")], "--", row[mipInfo.getColPos("extension_arm")]);
 		if(njh::in(currentMipPair, mipArmsPairs)){
 			std::stringstream ss;
-			ss << __PRETTY_FUNCTION__ << ", error " << "already have mip arm pair: " << currentMipPair << "\n";
+			ss << __PRETTY_FUNCTION__ << ", error in " << mipArmIdFile << ": " << currentMipName << " and "
+					<< mipArmsPairs[currentMipPair] << " have the same ligation and extension arms (" << currentMipPair
+					<< "), reads can't be assigned between them, remove or merge one of them" << "\n";
 			throw std::runtime_error{ss.str()};
 		}
 		if(njh::in(currentMipName, mips_)){
@@ -165,7 +167,7 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 			ss << "Error in: " << __PRETTY_FUNCTION__ <<  ": Collection already contains " << currentMipName << std::endl;
 			throw std::runtime_error{ss.str()};
 		}
-		mipArmsPairs.emplace(currentMipPair);
+		mipArmsPairs.emplace(currentMipPair, currentMipName);
 		mips_[row[mipInfo.getColPos("mip_id")]] = Mip(
 				estd::stou(
 						row[mipInfo.getColPos("extension_barcode_length")]),

@@ -29,6 +29,102 @@
 
 namespace njhseq {
 
+namespace {
+
+struct ExtractSampleResult {
+	bool extracted = false; //!< whether there was at least one complete pair of non-empty files to extract
+	std::vector<bfs::path> emptyFiles;
+	VecStr warnings;
+};
+
+/**@brief Pair a sample's fastq files by their _R1_/_R2_ names and extract the reads for each mip
+ *
+ * Pairing only looks at the file names (not their directories), empty files are skipped and a file
+ * whose mate is missing or empty is skipped with a warning; anything else wrong throws so the caller
+ * can record the sample as failed.
+ */
+ExtractSampleResult extractOneSample(const std::string & sample, const VecStr & files,
+		const bfs::path & inputDir, const extractFromRawParsMultiple & pars,
+		const SetUpMaster & mipMaster, aligner & alignerObjForFamilyDet,
+		aligner & alignerObjForStitching, const std::string & outputDirectory,
+		bool makeDirParents) {
+	ExtractSampleResult ret;
+	if (makeDirParents) {
+		njh::files::makeDirP(outputDirectory, njh::files::MkdirPar(sample));
+	} else {
+		njh::files::makeDir(outputDirectory, njh::files::MkdirPar(sample));
+	}
+	static const std::regex r1_pattern { R"((.*)_R1_(.*)\.fastq\.gz$)" };
+	static const std::regex r2_pattern { R"((.*)_R2_(.*)\.fastq\.gz$)" };
+	struct PairedFnps {
+		bfs::path r1_fnp = "";
+		bfs::path r2_fnp = "";
+	};
+	std::map<std::string, PairedFnps> pairedFnpForSample;
+	for (const auto & f : files) {
+		auto inputName = njh::files::make_path(inputDir, f);
+		const auto fileName = inputName.filename().string();
+		if (!bfs::exists(inputName)) {
+			std::stringstream ss;
+			ss << "error, input file " << inputName << " doesn't exist";
+			throw std::runtime_error { ss.str() };
+		}
+		if (0 == bfs::file_size(inputName)) {
+			ret.emptyFiles.emplace_back(inputName);
+			continue;
+		}
+		std::smatch r1Match;
+		std::smatch r2Match;
+		const bool matchesR1 = std::regex_match(fileName, r1Match, r1_pattern);
+		const bool matchesR2 = std::regex_match(fileName, r2Match, r2_pattern);
+		if (matchesR1 && matchesR2) {
+			std::stringstream ss;
+			ss << "error, " << fileName << " matched both the _R1_ and the _R2_ pattern";
+			throw std::runtime_error { ss.str() };
+		} else if (matchesR1 || matchesR2) {
+			const auto & match = matchesR1 ? r1Match : r2Match;
+			const std::string pairName = njh::pasteAsStr(match[1], match[2]);
+			auto & fnp = matchesR1 ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
+			if (!fnp.empty()) {
+				std::stringstream ss;
+				ss << "error, already have " << fnp << " for " << inputName << " for " << pairName;
+				throw std::runtime_error { ss.str() };
+			}
+			fnp = inputName;
+		} else {
+			std::stringstream ss;
+			ss << "error, " << fileName << " didn't match either the *_R1_*.fastq.gz or the *_R2_*.fastq.gz pattern";
+			throw std::runtime_error { ss.str() };
+		}
+	}
+	std::vector<SeqIOOptions> sampleOpts;
+	for (const auto & pairedFnp : pairedFnpForSample) {
+		if (pairedFnp.second.r1_fnp.empty() || pairedFnp.second.r2_fnp.empty()) {
+			std::stringstream ss;
+			ss << "skipping " << (pairedFnp.second.r1_fnp.empty() ? pairedFnp.second.r2_fnp : pairedFnp.second.r1_fnp)
+					<< ", its mate is missing or empty";
+			ret.warnings.emplace_back(ss.str());
+			continue;
+		}
+		sampleOpts.emplace_back(SeqIOOptions::genPairedInGz(pairedFnp.second.r1_fnp, pairedFnp.second.r2_fnp));
+		sampleOpts.back().outFormat_ = SeqIOOptions::outFormats::FASTQPAIREDGZ;
+		sampleOpts.back().out_.outExtention_ = "_R1.fastq.gz";
+		sampleOpts.back().revComplMate_ = true;
+	}
+	if (sampleOpts.empty()) {
+		return ret;
+	}
+	ret.extracted = true;
+	auto samplePars = pars.createForSample(sample);
+	MipExtractor mExtractor(pars.verbose_);
+	mExtractor.extractFilterSampleForMipsPairedStitch(sampleOpts, mipMaster,
+			alignerObjForFamilyDet, alignerObjForStitching, samplePars);
+	return ret;
+}
+
+}  // namespace
+
+
 int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs & inputCommands) {
 	extractFromRawParsMultiple pars;
 	std::string mipServerName;
@@ -45,6 +141,18 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 	setUp.setOption(stitchGapExtend, "--stitchGapExtend", "Gap extending penalty for stitching alignments, the penalty will be the negative value given here");
 
 
+	bool noContamCorrection = false;
+	std::string extractionArgs;
+	std::string barcodeCorrectionArgs;
+	std::string contamCorrectionArgs;
+	std::string clusteringArgs;
+	std::string popClusteringArgs;
+	setUp.setOption(noContamCorrection, "--noContamCorrection", "Don't add the step that removes barcodes shared with other samples (mipCorrectForContamWithSameBarcodesMultiple) to run_restOfAnalysis.sh");
+	setUp.setOption(extractionArgs, "--extractionArgs", "Extra arguments to add to the extraction step script (mipExtractByArmMultiple)");
+	setUp.setOption(barcodeCorrectionArgs, "--barcodeCorrectionArgs", "Extra arguments to add to the barcode correction step script (mipBarcodeCorrectionMultiple)");
+	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments to add to the contamination correction step script (mipCorrectForContamWithSameBarcodesMultiple)");
+	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments to add to the clustering step script (mipClusteringMultiple)");
+	setUp.setOption(popClusteringArgs, "--popClusteringArgs", "Extra arguments to add to the population clustering step script (mipPopulationClusteringMultiple)");
 	setUp.setOption(runRest, "--runRest", "Run the rest of the analysis as well with defaults");
 	setUp.setOption(mipServerName, "--mipServerNumber", "Name of the mip server, e.g. 1", true);
 	setUp.setUpExtractFromRawMultiple(pars);
@@ -66,6 +174,8 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 	mipMaster.createDirStructSkeleton();
 	auto warnings = mipMaster.checkDirStruct();
 	if (!warnings.empty()) {
+		//the directory was just created by this run, remove it so the setup can be re-run after fixing the inputs
+		njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
 		std::stringstream ss;
 		ss
 				<< "Error in directory structure, make sure you are in the correct analysis directory"
@@ -78,6 +188,7 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 	pars.dir = njh::appendAsNeededRet(pars.dir.string(), "/");
 
 	if(!bfs::exists(pars.dir)){
+		njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
 		std::stringstream ss;
 		ss << njh::bashCT::boldRed(pars.dir.string()) << " doesn't exist";
 		throw std::runtime_error {ss.str()};
@@ -144,136 +255,60 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 //
 //	}
 
-	auto extractFiles =
-			[&pars,&samplesExtracted,&samplesEmpty,&filesKeys,&emptyFiles,&aligners,&alignersForStitching,&logs,&logsMut,&mipMaster](
-					const std::string & outputDirectory,
-					const std::unordered_map<std::string, VecStr>& readPairs) {
-				std::string key;
-				VecStr currentEmptySamps;
-				VecStr currentSamplesExtracted;
-				std::vector<bfs::path> currentEmptyFiles;
-				std::unordered_map<std::string, Json::Value> currentLogs;
-				std::regex r1_pattern{R"((.*)_R1_(.*).fastq.gz$)"};
-				std::regex r2_pattern{R"((.*)_R2_(.*).fastq.gz$)"};
-				auto alignerObjForFamilyDet = aligners.popAligner();
-				auto alignerObjForStitching = alignersForStitching.popAligner();
-				while(filesKeys.getVal(key)){
-					Json::Value log;
-					njh::stopWatch watch;
-					std::stringstream out;
-					std::stringstream err;
-					bool success = true;
-					bool allEmpty = true;
-					out << key << std::endl;
-					auto sampDir = njh::files::makeDir(outputDirectory, njh::files::MkdirPar(key));
-					std::vector<bfs::path> r1_files;
-					std::vector<bfs::path> r2_files;
-					struct PairedFnps{
-						bfs::path r1_fnp = "";
-						bfs::path r2_fnp = "";
-					};
-					std::unordered_map<std::string, PairedFnps> pairedFnpForSample;
-					for(const auto & f : readPairs.at(key)){
-						auto fqName = bfs::path(f);
-						auto inputName = njh::files::make_path(pars.dir,fqName);
-						//if the file is empty copy to an empty directory to avoid concatenating errors
-						if(0 == bfs::file_size(inputName)){
-							currentEmptyFiles.emplace_back(inputName);
-							continue;
-						}
-						allEmpty = false;
-						std::smatch r1Match;
-						std::smatch r2Match;
-
-						bool matchesR1 = std::regex_match(fqName.string(), r1Match, r1_pattern);
-						bool matchesR2 = std::regex_match(fqName.string(), r2Match, r2_pattern);
-						if(matchesR1 && matchesR2){
-							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", matched both R1 or R2 pattern" << "\n";
-							throw std::runtime_error{ss.str()};
-						}else if(matchesR1){
-							std::string r1Name = njh::pasteAsStr(r1Match[1], r1Match[2]);
-							if(njh::has(pairedFnpForSample, r1Name) && !pairedFnpForSample[r1Name].r1_fnp.empty() ){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r1Name].r1_fnp << " for " << f << " for " << r1Name << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								pairedFnpForSample[r1Name].r1_fnp = inputName;
-							}
-						}else if(matchesR2){
-							std::string r2Name = njh::pasteAsStr(r2Match[1], r2Match[2]);
-							if(njh::has(pairedFnpForSample, r2Name) && !pairedFnpForSample[r2Name].r2_fnp.empty() ){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r2Name].r2_fnp << " for " << f << " for " << r2Name << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								pairedFnpForSample[r2Name].r2_fnp = inputName;
-							}
-						}else{
-							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match either R1 or R2 pattern" << "\n";
-							throw std::runtime_error{ss.str()};
-						}
-					}
-
-					if(allEmpty){
-						currentEmptySamps.emplace_back(key);
-						success = false;
-					}
-					std::vector<SeqIOOptions> sampleOpts;
-					if(!pairedFnpForSample.empty() && success && !allEmpty){
-						for(const auto & pairedFnp : pairedFnpForSample){
-							if(pairedFnp.second.r1_fnp.empty()  ||
-									pairedFnp.second.r2_fnp.empty()){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, " << key << ", " << pairedFnp.first << ", had an empty r1 or r2 file list" << "\n";
-								ss << "R1:" << pairedFnp.second.r1_fnp << "\n";
-								ss << "R2:" << pairedFnp.second.r2_fnp << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								sampleOpts.emplace_back(SeqIOOptions::genPairedInGz(pairedFnp.second.r1_fnp, pairedFnp.second.r2_fnp));
-								sampleOpts.back().outFormat_ = SeqIOOptions::outFormats::FASTQPAIREDGZ;
-								sampleOpts.back().out_.outExtention_ = "_R1.fastq.gz";
-								sampleOpts.back().revComplMate_ = true;
-							}
-						}
-					}
-					if(success){
-						currentSamplesExtracted.emplace_back(key);
-						auto samplePars = pars.createForSample(key);
-						MipExtractor mExtractor(pars.verbose_);
-						mExtractor.extractFilterSampleForMipsPairedStitch(sampleOpts,
-								mipMaster,
-								*alignerObjForFamilyDet,
-								*alignerObjForStitching,
-								samplePars);
-					}
-					log["sample"] = key;
-					log["time"] = watch.totalTime();
-					log["out"] = out.str();
-					log["err"] = err.str();
-					log["success"] = njh::json::toJson(success);
-					currentLogs[key] = log;
-				}
-				{
-					std::lock_guard<std::mutex> lock(logsMut);
-					addOtherVec(samplesEmpty, currentEmptySamps);
-					addOtherVec(samplesExtracted, currentSamplesExtracted);
-					addOtherVec(emptyFiles, currentEmptyFiles);
-					for(const auto & keyLog : currentLogs){
-						logs[keyLog.first] = keyLog.second;
-					}
-				}
-			};
+	VecStr failedSamples;
+	const std::string outputDirectory = mipMaster.directoryMaster_.masterDir_.string();
+	auto extractFiles = [&]() {
+		std::string key;
+		auto alignerObjForFamilyDet = aligners.popAligner();
+		auto alignerObjForStitching = alignersForStitching.popAligner();
+		while (filesKeys.getVal(key)) {
+			Json::Value log;
+			njh::stopWatch watch;
+			bool success = false;
+			ExtractSampleResult res;
+			try {
+				res = extractOneSample(key, readPairs.at(key), pars.dir, pars, mipMaster,
+						*alignerObjForFamilyDet, *alignerObjForStitching, outputDirectory, false);
+				success = true;
+			} catch (std::exception & e) {
+				log["error"] = e.what();
+			}
+			log["sample"] = key;
+			log["time"] = watch.totalTime();
+			log["success"] = njh::json::toJson(success);
+			log["extracted"] = njh::json::toJson(res.extracted);
+			for (const auto & w : res.warnings) {
+				log["warnings"].append(w);
+			}
+			std::lock_guard<std::mutex> lock(logsMut);
+			if (!success) {
+				std::cerr << "Error extracting sample " << key << ": " << log["error"].asString() << std::endl;
+				failedSamples.emplace_back(key);
+			} else if (res.extracted) {
+				samplesExtracted.emplace_back(key);
+			}else {
+				samplesEmpty.emplace_back(key);
+			}
+			addOtherVec(emptyFiles, res.emptyFiles);
+			for (const auto & w : res.warnings) {
+				std::cerr << "Warning for sample " << key << ": " << w << std::endl;
+			}
+			logs[key] = log;
+		}
+	};
 	std::vector<std::thread> threads;
 	for (uint32_t tNum = 0; tNum < pars.numThreads; ++tNum) {
-		threads.emplace_back(
-				extractFiles,
-						std::cref(mipMaster.directoryMaster_.masterDir_.string()),
-						std::cref(readPairs));
+		threads.emplace_back(extractFiles);
 	}
 	njh::concurrent::joinAllThreads(threads);
 	logFile << logs << std::endl;
+	if (!failedSamples.empty()) {
+		njh::sort(failedSamples);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, extraction failed for " << failedSamples.size()
+				<< " sample(s): " << njh::conToStr(failedSamples, ", ") << "; see the errors above and the extraction log" << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 
 	//copy over resources;
 	bfs::copy_file(pars.mipArmsFileName, njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "mip_arm_id.tab.txt"));
@@ -313,102 +348,26 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 
 
 	// set up scripts
-
-	// run barcode correction, mipBarcodeCorrectionMultiple
 	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipBarcodeCorrectionMultiple.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipBarcodeCorrectionMultiple --masterDir "
-				<< njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-		<< " --numThreads " << pars.numThreads
-		<< " --logFile mipBarcodeCorrecting_run1";
-		if(pars.keepIntermediateFiles){
-			mipScriptOut << " --keepIntermediateFiles";
-		}
-		mipScriptOut << std::endl;
-	}
-	// run clustering step, mipClusteringMultiple
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipClusteringMultiple.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipClusteringMultiple --masterDir "
-				<< njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-		<< " --numThreads " << pars.numThreads
-		<< " --logFile mipClustering_run1" ;
-		if(pars.keepIntermediateFiles){
-			mipScriptOut << " --keepIntermediateFiles";
-		}
-		mipScriptOut << std::endl;
-	}
-	// run population clustering, mipPopulationClusteringMultiple
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipPopulationClusteringMultiple.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipPopulationClusteringMultiple --masterDir "
-				<< njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-		<< " --numThreads " << pars.numThreads
-		<< " --logFile mipPopClustering_run1";
-		if(!pars.refDir.empty()){
-			mipScriptOut << " --refDir " << njh::files::normalize(pars.refDir);
-		}
-		if (pars.keepIntermediateFiles) {
-			mipScriptOut << " --keepIntermediateFiles";
-		}
-		mipScriptOut << std::endl;
-	}
-	// run setup for viewer, mipAnalysisServerSetUp
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipAnalysisServerSetUp.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << R"(if [[ $# -ne 1 ]]; then 
-    echo "Illegal number of parameters, needs 1 argument, 1) name of mip server number"
-    exit
-fi
-)";
-
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipAnalysisServerSetUp --masterDir "
-				<< njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-		<< " --numThreads " << pars.numThreads
-		<< " --name mip$1 --verbose";
-		mipScriptOut << std::endl;
-	}
-	// run viewer, mav
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_viewer.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << R"(if [[ $# -ne 1 ]]; then 
-    echo "Illegal number of parameters, needs 1 argument, 1) name of mip server number"
-    exit
-fi
-)";
-
-		mipScriptOut << "nohup " << setUp.commands_.masterProgramRaw_ << " mav --masterDir "
-				<< njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-		<< " --numThreads " << pars.numThreads
-		<< " --port $((10000+$1)) --name mip$1 --verbose &";
-		mipScriptOut << std::endl;
-	}
-
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_restOfAnalysis.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipBarcodeCorrectionMultiple.sh")) << std::endl;
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipClusteringMultiple.sh")) << std::endl;
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipPopulationClusteringMultiple.sh")) << std::endl;
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipAnalysisServerSetUp.sh")) << " " << mipServerName << std::endl;
-		mipScriptOut << std::endl;
+		MipAnalysisScriptsPars scriptPars;
+		scriptPars.program = setUp.commands_.masterProgramRaw_;
+		scriptPars.masterDir = mipMaster.directoryMaster_.masterDir_;
+		scriptPars.scriptsDir = mipMaster.directoryMaster_.scriptsDir_;
+		scriptPars.numThreads = pars.numThreads;
+		scriptPars.mipServerName = mipServerName;
+		scriptPars.includeExtraction = false;
+		scriptPars.includeContamCorrection = !noContamCorrection;
+		scriptPars.keepIntermediateFiles = pars.keepIntermediateFiles;
+		scriptPars.allowableErrors = pars.allowableErrors;
+		scriptPars.wiggleRoom = pars.wiggleRoom;
+		scriptPars.minCaptureLength = pars.minCaptureLength;
+		scriptPars.refDir = pars.refDir;
+		scriptPars.extractionArgs = extractionArgs;
+		scriptPars.barcodeCorrectionArgs = barcodeCorrectionArgs;
+		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
+		scriptPars.clusteringArgs = clusteringArgs;
+		scriptPars.popClusteringArgs = popClusteringArgs;
+		writeMipAnalysisScripts(scriptPars);
 	}
 
 	if(runRest){
@@ -418,6 +377,13 @@ fi
 		OutOptions restOfAnalysisRunLogOpts(njh::files::make_path(mipMaster.directoryMaster_.logsDir_, "run_restOfAnalysis_log.json"));
 		OutputStream restOfAnalysisRunLogOut(restOfAnalysisRunLogOpts);
 		restOfAnalysisRunLogOut << runLog.toJson() << std::endl;
+		if(!runLog.success_){
+			std::stringstream ss;
+			ss << __PRETTY_FUNCTION__ << ", error, running the rest of the analysis failed, see "
+					<< restOfAnalysisRunLogOpts.outName() << "\n";
+			ss << runLog.stdErr_ << "\n";
+			throw std::runtime_error{ss.str()};
+		}
 	}
 
 
@@ -437,6 +403,22 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.processMultipleDefaults(pars);
 	setUp.setOption(pars.dir, "--dir", "Name of raw data directory", true);
 	setUp.setOption(pars.refDir, "--refDir", "Directory with possible reference sequence to rename popUIDs to");
+	setUp.setOption(pars.allowableErrors, "--allowableErrors", "Number of errors to allow in arms, used for both extraction and barcode correction");
+	setUp.setOption(pars.wiggleRoom, "--wiggleRoom", "Amount of bases to allow the arms including barcode to be from the front of the read, used for both extraction and barcode correction");
+	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
+	setUp.setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep the intermediate files of each step");
+	bool noContamCorrection = false;
+	std::string extractionArgs;
+	std::string barcodeCorrectionArgs;
+	std::string contamCorrectionArgs;
+	std::string clusteringArgs;
+	std::string popClusteringArgs;
+	setUp.setOption(noContamCorrection, "--noContamCorrection", "Don't add the step that removes barcodes shared with other samples (mipCorrectForContamWithSameBarcodesMultiple) to run_restOfAnalysis.sh");
+	setUp.setOption(extractionArgs, "--extractionArgs", "Extra arguments to add to the extraction step script (mipExtractByArmMultiple)");
+	setUp.setOption(barcodeCorrectionArgs, "--barcodeCorrectionArgs", "Extra arguments to add to the barcode correction step script (mipBarcodeCorrectionMultiple)");
+	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments to add to the contamination correction step script (mipCorrectForContamWithSameBarcodesMultiple)");
+	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments to add to the clustering step script (mipClusteringMultiple)");
+	setUp.setOption(popClusteringArgs, "--popClusteringArgs", "Extra arguments to add to the population clustering step script (mipPopulationClusteringMultiple)");
 	setUp.finishSetUp(std::cout);
 	//check for required external programs
 
@@ -455,6 +437,8 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	mipMaster.createDirStructSkeleton();
 	auto warnings = mipMaster.checkDirStruct();
 	if (!warnings.empty()) {
+		//the directory was just created by this run, remove it so the setup can be re-run after fixing the inputs
+		njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
 		std::stringstream ss;
 		ss
 						<< "Error in directory structure, make sure you are in the correct analysis directory"
@@ -467,6 +451,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	pars.dir = njh::appendAsNeededRet(pars.dir.string(), "/");
 
 	if(!bfs::exists(pars.dir)){
+		njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
 		std::stringstream ss;
 		ss << njh::bashCT::boldRed(pars.dir.string()) << " doesn't exist";
 		throw std::runtime_error {ss.str()};
@@ -480,9 +465,11 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		printOutMapContents(files, "\t", std::cout);
 	}
 
-	std::unordered_map<std::string, std::vector<std::string>> readPairs;
-	std::unordered_map<std::string, std::vector<std::string>> readPairsUnrecognized;
+	std::map<std::string, std::vector<std::string>> readPairs;
+	std::map<std::string, std::vector<std::string>> readPairsUnrecognized;
 	std::vector<bfs::path> emptyFiles;
+	//only normalize the directory, so symlinked fastqs keep their own (sample) names
+	const auto inputDir = njh::files::normalize(pars.dir);
 	for (const auto &f: files) {
 		auto filename = f.first.filename().string();
 		if (njh::files::isFileEmpty(f.first)) {
@@ -490,14 +477,42 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		} else {
 			std::string sampName = filename.substr(0, filename.find('_'));
 			if (njh::in(sampName, mipMaster.names_->samples_)) {
-				readPairs[sampName].emplace_back(njh::files::normalize(njh::files::make_path(pars.dir, filename)).string());
+				readPairs[sampName].emplace_back(njh::files::make_path(inputDir, filename).string());
 			} else {
-				readPairsUnrecognized[sampName].emplace_back(njh::files::normalize(njh::files::make_path(pars.dir, filename)).string());
+				readPairsUnrecognized[sampName].emplace_back(njh::files::make_path(inputDir, filename).string());
 			}
 		}
 	}
 	auto keys = getVectorOfMapKeys(readPairs);
 	njh::sort(keys);
+	{
+		VecStr samplesWithoutFiles;
+		for (const auto & samp : mipMaster.names_->samples_) {
+			if (!njh::in(samp, readPairs)) {
+				samplesWithoutFiles.emplace_back(samp);
+			}
+		}
+		if (!emptyFiles.empty()) {
+			std::cerr << "Warning, skipping " << emptyFiles.size() << " empty file(s): " << njh::conToStr(emptyFiles, ", ") << std::endl;
+		}
+		if (!readPairsUnrecognized.empty()) {
+			std::cerr << "Warning, " << readPairsUnrecognized.size() << " sample name(s) from the fastq file names (the text before the first _) aren't in "
+					<< pars.mipsSamplesFile << " and won't be analyzed: " << njh::conToStr(getVectorOfMapKeys(readPairsUnrecognized), ", ")
+					<< "; see resources/unrecognizedSampleInputFiles.tab.txt" << std::endl;
+		}
+		if (!samplesWithoutFiles.empty()) {
+			std::cerr << "Warning, " << samplesWithoutFiles.size() << " sample(s) in " << pars.mipsSamplesFile
+					<< " have no non-empty fastq files in " << inputDir << ": " << njh::conToStr(samplesWithoutFiles, ", ") << std::endl;
+		}
+		if (keys.empty()) {
+			njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
+			std::stringstream ss;
+			ss << __PRETTY_FUNCTION__ << ", error, found no non-empty fastq files in " << inputDir
+					<< " for the samples in " << pars.mipsSamplesFile
+					<< " (sample names are taken as the text before the first _ in the file name)" << "\n";
+			throw std::runtime_error { ss.str() };
+		}
+	}
 
 	{
 		auto sampleInputFilesFilesOpts = OutOptions(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "sampleInputFiles.tab.txt"));
@@ -539,102 +554,26 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 																				 "resources", "samplesMeta.tab.txt"));
 	}
 	// set up scripts
-
-	// run barcode correction, mipBarcodeCorrectionMultiple
 	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipBarcodeCorrectionMultiple.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipBarcodeCorrectionMultiple --masterDir "
-								 << njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-								 << " --numThreads " << pars.numThreads
-								 << " --logFile mipBarcodeCorrecting_run1";
-		if(pars.keepIntermediateFiles){
-			mipScriptOut << " --keepIntermediateFiles";
-		}
-		mipScriptOut << std::endl;
-	}
-	// run clustering step, mipClusteringMultiple
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipClusteringMultiple.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipClusteringMultiple --masterDir "
-								 << njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-								 << " --numThreads " << pars.numThreads
-								 << " --logFile mipClustering_run1" ;
-		if(pars.keepIntermediateFiles){
-			mipScriptOut << " --keepIntermediateFiles";
-		}
-		mipScriptOut << std::endl;
-	}
-	// run population clustering, mipPopulationClusteringMultiple
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipPopulationClusteringMultiple.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipPopulationClusteringMultiple --masterDir "
-								 << njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-								 << " --numThreads " << pars.numThreads
-								 << " --logFile mipPopClustering_run1";
-		if(!pars.refDir.empty()){
-			mipScriptOut << " --refDir " << njh::files::normalize(pars.refDir);
-		}
-		if (pars.keepIntermediateFiles) {
-			mipScriptOut << " --keepIntermediateFiles";
-		}
-		mipScriptOut << std::endl;
-	}
-	// run setup for viewer, mipAnalysisServerSetUp
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipAnalysisServerSetUp.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << R"(if [[ $# -ne 1 ]]; then
-    echo "Illegal number of parameters, needs 1 argument, 1) name of mip server number"
-    exit
-fi
-)";
-
-		mipScriptOut << setUp.commands_.masterProgramRaw_ << " mipAnalysisServerSetUp --masterDir "
-								 << njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-								 << " --numThreads " << pars.numThreads
-								 << " --name mip$1 --verbose";
-		mipScriptOut << std::endl;
-	}
-	// run viewer, mav
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_viewer.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << R"(if [[ $# -ne 1 ]]; then
-    echo "Illegal number of parameters, needs 1 argument, 1) name of mip server number"
-    exit
-fi
-)";
-
-		mipScriptOut << "nohup " << setUp.commands_.masterProgramRaw_ << " mav --masterDir "
-								 << njh::files::normalize(mipMaster.directoryMaster_.masterDir_)
-								 << " --numThreads " << pars.numThreads
-								 << " --port $((10000+$1)) --name mip$1 --verbose &";
-		mipScriptOut << std::endl;
-	}
-
-	{
-		OutOptions mipScriptOpts(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_restOfAnalysis.sh"));
-		std::ofstream mipScriptOut;
-		mipScriptOpts.openExecutableFile(mipScriptOut);
-		mipScriptOut << "#!/usr/bin/env bash" << "\n";
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipBarcodeCorrectionMultiple.sh")) << std::endl;
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipClusteringMultiple.sh")) << std::endl;
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipPopulationClusteringMultiple.sh")) << std::endl;
-		mipScriptOut << njh::files::normalize(njh::files::make_path(mipMaster.directoryMaster_.scriptsDir_, "run_mipAnalysisServerSetUp.sh")) << " " << mipServerName << std::endl;
-		mipScriptOut << std::endl;
+		MipAnalysisScriptsPars scriptPars;
+		scriptPars.program = setUp.commands_.masterProgramRaw_;
+		scriptPars.masterDir = mipMaster.directoryMaster_.masterDir_;
+		scriptPars.scriptsDir = mipMaster.directoryMaster_.scriptsDir_;
+		scriptPars.numThreads = pars.numThreads;
+		scriptPars.mipServerName = mipServerName;
+		scriptPars.includeExtraction = true;
+		scriptPars.includeContamCorrection = !noContamCorrection;
+		scriptPars.keepIntermediateFiles = pars.keepIntermediateFiles;
+		scriptPars.allowableErrors = pars.allowableErrors;
+		scriptPars.wiggleRoom = pars.wiggleRoom;
+		scriptPars.minCaptureLength = pars.minCaptureLength;
+		scriptPars.refDir = pars.refDir;
+		scriptPars.extractionArgs = extractionArgs;
+		scriptPars.barcodeCorrectionArgs = barcodeCorrectionArgs;
+		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
+		scriptPars.clusteringArgs = clusteringArgs;
+		scriptPars.popClusteringArgs = popClusteringArgs;
+		writeMipAnalysisScripts(scriptPars);
 	}
 	return 0;
 }
@@ -693,7 +632,8 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 	setUp.setOption(pars.writeOutFilteredReads, "--writeOutFilteredReads", "Write Out filtered Extracted reads");
 
 
-	pars.fileOpenLimit_ = (pars.fileOpenLimit_ - pars.numThreads) /pars.numThreads;
+	//split the open file limit among the threads, leaving one per thread for the input, and never below 4 per thread
+	pars.fileOpenLimit_ = std::max<uint32_t>(4, (pars.fileOpenLimit_ > pars.numThreads ? pars.fileOpenLimit_ - pars.numThreads : 0) / pars.numThreads);
 	setUp.pars_.gap_ = "5,1";
 	setUp.pars_.gapRight_ = "0,0";
 	setUp.pars_.gapLeft_ = "0,0";
@@ -782,135 +722,56 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 //
 //	}
 
-	auto extractFiles =
-					[&pars,&samplesExtracted,&filesKeys,&aligners,&alignersForStitching,&logs,&logsMut,&mipMaster](
-									const std::string & outputDirectory,
-									const std::unordered_map<std::string, VecStr>& readPairs) {
-						std::string key;
-						VecStr currentEmptySamps;
-						VecStr currentSamplesExtracted;
-						std::vector<bfs::path> currentEmptyFiles;
-						std::unordered_map<std::string, Json::Value> currentLogs;
-						std::regex r1_pattern{R"((.*)_R1_(.*).fastq.gz$)"};
-						std::regex r2_pattern{R"((.*)_R2_(.*).fastq.gz$)"};
-						auto alignerObjForFamilyDet = aligners.popAligner();
-						auto alignerObjForStitching = alignersForStitching.popAligner();
-						while(filesKeys.getVal(key)){
-							Json::Value log;
-							njh::stopWatch watch;
-							std::stringstream out;
-							std::stringstream err;
-							bool success = true;
-							bool allEmpty = true;
-							out << key << std::endl;
-							auto sampDirPars = njh::files::MkdirPar(key);
-							auto sampDir = njh::files::makeDirP(outputDirectory, sampDirPars);
-							std::vector<bfs::path> r1_files;
-							std::vector<bfs::path> r2_files;
-							struct PairedFnps{
-								bfs::path r1_fnp = "";
-								bfs::path r2_fnp = "";
-							};
-							std::unordered_map<std::string, PairedFnps> pairedFnpForSample;
-							for(const auto & f : readPairs.at(key)){
-								auto fqName = bfs::path(f);
-								auto inputName = njh::files::make_path(pars.dir,fqName);
-								//if the file is empty copy to an empty directory to avoid concatenating errors
-								if(0 == bfs::file_size(inputName)){
-									currentEmptyFiles.emplace_back(inputName);
-									continue;
-								}
-								allEmpty = false;
-								std::smatch r1Match;
-								std::smatch r2Match;
-
-								bool matchesR1 = std::regex_match(fqName.string(), r1Match, r1_pattern);
-								bool matchesR2 = std::regex_match(fqName.string(), r2Match, r2_pattern);
-								if(matchesR1 && matchesR2){
-									std::stringstream ss;
-									ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", matched both R1 or R2 pattern" << "\n";
-									throw std::runtime_error{ss.str()};
-								}else if(matchesR1){
-									std::string r1Name = njh::pasteAsStr(r1Match[1], r1Match[2]);
-									if(njh::has(pairedFnpForSample, r1Name) && !pairedFnpForSample[r1Name].r1_fnp.empty() ){
-										std::stringstream ss;
-										ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r1Name].r1_fnp << " for " << f << " for " << r1Name << "\n";
-										throw std::runtime_error{ss.str()};
-									}else{
-										pairedFnpForSample[r1Name].r1_fnp = inputName;
-									}
-								}else if(matchesR2){
-									std::string r2Name = njh::pasteAsStr(r2Match[1], r2Match[2]);
-									if(njh::has(pairedFnpForSample, r2Name) && !pairedFnpForSample[r2Name].r2_fnp.empty() ){
-										std::stringstream ss;
-										ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r2Name].r2_fnp << " for " << f << " for " << r2Name << "\n";
-										throw std::runtime_error{ss.str()};
-									}else{
-										pairedFnpForSample[r2Name].r2_fnp = inputName;
-									}
-								}else{
-									std::stringstream ss;
-									ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match either R1 or R2 pattern" << "\n";
-									throw std::runtime_error{ss.str()};
-								}
-							}
-
-							if(allEmpty){
-								currentEmptySamps.emplace_back(key);
-								success = false;
-							}
-							std::vector<SeqIOOptions> sampleOpts;
-							if(!pairedFnpForSample.empty() && success && !allEmpty){
-								for(const auto & pairedFnp : pairedFnpForSample){
-									if(pairedFnp.second.r1_fnp.empty()  ||
-										 pairedFnp.second.r2_fnp.empty()){
-										std::stringstream ss;
-										ss << __PRETTY_FUNCTION__ << ", error, " << key << ", " << pairedFnp.first << ", had an empty r1 or r2 file list" << "\n";
-										ss << "R1:" << pairedFnp.second.r1_fnp << "\n";
-										ss << "R2:" << pairedFnp.second.r2_fnp << "\n";
-										throw std::runtime_error{ss.str()};
-									}else{
-										sampleOpts.emplace_back(SeqIOOptions::genPairedInGz(pairedFnp.second.r1_fnp, pairedFnp.second.r2_fnp));
-										sampleOpts.back().outFormat_ = SeqIOOptions::outFormats::FASTQPAIREDGZ;
-										sampleOpts.back().out_.outExtention_ = "_R1.fastq.gz";
-										sampleOpts.back().revComplMate_ = true;
-									}
-								}
-							}
-							if(success){
-								currentSamplesExtracted.emplace_back(key);
-								auto samplePars = pars.createForSample(key);
-								MipExtractor mExtractor(pars.verbose_);
-
-								mExtractor.extractFilterSampleForMipsPairedStitch(sampleOpts,
-																																	mipMaster,
-																																	*alignerObjForFamilyDet,
-																																	*alignerObjForStitching,
-																																	samplePars);
-							}
-							log["sample"] = key;
-							log["time"] = watch.totalTime();
-							log["out"] = out.str();
-							log["err"] = err.str();
-							log["success"] = njh::json::toJson(success);
-							currentLogs[key] = log;
-						}
-						{
-							std::lock_guard<std::mutex> lock(logsMut);
-							addOtherVec(samplesExtracted, currentSamplesExtracted);
-							for(const auto & keyLog : currentLogs){
-								logs[keyLog.first] = keyLog.second;
-							}
-						}
-					};
+	VecStr failedSamples;
+	const std::string outputDirectory = mipMaster.directoryMaster_.masterDir_.string();
+	auto extractFiles = [&]() {
+		std::string key;
+		auto alignerObjForFamilyDet = aligners.popAligner();
+		auto alignerObjForStitching = alignersForStitching.popAligner();
+		while (filesKeys.getVal(key)) {
+			Json::Value log;
+			njh::stopWatch watch;
+			bool success = false;
+			ExtractSampleResult res;
+			try {
+				res = extractOneSample(key, readPairs.at(key), pars.dir, pars, mipMaster,
+						*alignerObjForFamilyDet, *alignerObjForStitching, outputDirectory, true);
+				success = true;
+			} catch (std::exception & e) {
+				log["error"] = e.what();
+			}
+			log["sample"] = key;
+			log["time"] = watch.totalTime();
+			log["success"] = njh::json::toJson(success);
+			log["extracted"] = njh::json::toJson(res.extracted);
+			for (const auto & w : res.warnings) {
+				log["warnings"].append(w);
+			}
+			std::lock_guard<std::mutex> lock(logsMut);
+			if (!success) {
+				std::cerr << "Error extracting sample " << key << ": " << log["error"].asString() << std::endl;
+				failedSamples.emplace_back(key);
+			} else if (res.extracted) {
+				samplesExtracted.emplace_back(key);
+			}
+			for (const auto & w : res.warnings) {
+				std::cerr << "Warning for sample " << key << ": " << w << std::endl;
+			}
+			logs[key] = log;
+		}
+	};
 	std::vector<std::thread> threads;
 	for (uint32_t tNum = 0; tNum < pars.numThreads; ++tNum) {
-		threads.emplace_back(
-						extractFiles,
-						std::cref(mipMaster.directoryMaster_.masterDir_.string()),
-						std::cref(readPairs));
+		threads.emplace_back(extractFiles);
 	}
 	njh::concurrent::joinAllThreads(threads);
+	if (!failedSamples.empty()) {
+		njh::sort(failedSamples);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, extraction failed for " << failedSamples.size()
+				<< " sample(s): " << njh::conToStr(failedSamples, ", ") << "; see the errors above and the extraction log" << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 
 
 	return 0;
@@ -971,7 +832,8 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 	setUp.setOption(pars.writeOutFilteredReads, "--writeOutFilteredReads", "Write Out filtered Extracted reads");
 
 
-	pars.fileOpenLimit_ = (pars.fileOpenLimit_ - pars.numThreads) /pars.numThreads;
+	//split the open file limit among the threads, leaving one per thread for the input, and never below 4 per thread
+	pars.fileOpenLimit_ = std::max<uint32_t>(4, (pars.fileOpenLimit_ > pars.numThreads ? pars.fileOpenLimit_ - pars.numThreads : 0) / pars.numThreads);
 	setUp.pars_.gap_ = "5,1";
 	setUp.pars_.gapRight_ = "0,0";
 	setUp.pars_.gapLeft_ = "0,0";
@@ -1059,132 +921,47 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 //
 //	}
 
-	auto extractFiles =
-					[&pars,&samplesExtracted,&filesKeys,&aligners,&alignersForStitching,&logs,&logsMut,&mipMaster](
-									const std::string & outputDirectory,
-									const std::unordered_map<std::string, VecStr>& readPairs) {
-						std::string key;
-						VecStr currentEmptySamps;
-						VecStr currentSamplesExtracted;
-						std::vector<bfs::path> currentEmptyFiles;
-						std::unordered_map<std::string, Json::Value> currentLogs;
-						std::regex r1_pattern{R"((.*)_R1_(.*).fastq.gz$)"};
-						std::regex r2_pattern{R"((.*)_R2_(.*).fastq.gz$)"};
-						auto alignerObjForFamilyDet = aligners.popAligner();
-						auto alignerObjForStitching = alignersForStitching.popAligner();
-						while(filesKeys.getVal(key)){
-							Json::Value log;
-							njh::stopWatch watch;
-							std::stringstream out;
-							std::stringstream err;
-							bool success = true;
-							bool allEmpty = true;
-							out << key << std::endl;
-							auto sampDirPars = njh::files::MkdirPar(key);
-							auto sampDir = njh::files::makeDirP(outputDirectory, sampDirPars);
-							std::vector<bfs::path> r1_files;
-							std::vector<bfs::path> r2_files;
-							struct PairedFnps{
-								bfs::path r1_fnp = "";
-								bfs::path r2_fnp = "";
-							};
-							std::unordered_map<std::string, PairedFnps> pairedFnpForSample;
-							for(const auto & f : readPairs.at(key)){
-								auto fqName = bfs::path(f);
-								auto inputName = njh::files::make_path(pars.dir,fqName);
-								//if the file is empty copy to an empty directory to avoid concatenating errors
-								if(0 == bfs::file_size(inputName)){
-									currentEmptyFiles.emplace_back(inputName);
-									continue;
-								}
-								allEmpty = false;
-								std::smatch r1Match;
-								std::smatch r2Match;
-
-								bool matchesR1 = std::regex_match(fqName.string(), r1Match, r1_pattern);
-								bool matchesR2 = std::regex_match(fqName.string(), r2Match, r2_pattern);
-								if(matchesR1 && matchesR2){
-									std::stringstream ss;
-									ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", matched both R1 or R2 pattern" << "\n";
-									throw std::runtime_error{ss.str()};
-								}else if(matchesR1){
-									std::string r1Name = njh::pasteAsStr(r1Match[1], r1Match[2]);
-									if(njh::has(pairedFnpForSample, r1Name) && !pairedFnpForSample[r1Name].r1_fnp.empty() ){
-										std::stringstream ss;
-										ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r1Name].r1_fnp << " for " << f << " for " << r1Name << "\n";
-										throw std::runtime_error{ss.str()};
-									}else{
-										pairedFnpForSample[r1Name].r1_fnp = inputName;
-									}
-								}else if(matchesR2){
-									std::string r2Name = njh::pasteAsStr(r2Match[1], r2Match[2]);
-									if(njh::has(pairedFnpForSample, r2Name) && !pairedFnpForSample[r2Name].r2_fnp.empty() ){
-										std::stringstream ss;
-										ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r2Name].r2_fnp << " for " << f << " for " << r2Name << "\n";
-										throw std::runtime_error{ss.str()};
-									}else{
-										pairedFnpForSample[r2Name].r2_fnp = inputName;
-									}
-								}else{
-									std::stringstream ss;
-									ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match either R1 or R2 pattern" << "\n";
-									throw std::runtime_error{ss.str()};
-								}
-							}
-
-							if(allEmpty){
-								currentEmptySamps.emplace_back(key);
-								success = false;
-							}
-							std::vector<SeqIOOptions> sampleOpts;
-							if(!pairedFnpForSample.empty() && success && !allEmpty){
-								for(const auto & pairedFnp : pairedFnpForSample){
-									if(pairedFnp.second.r1_fnp.empty()  ||
-										 pairedFnp.second.r2_fnp.empty()){
-										std::stringstream ss;
-										ss << __PRETTY_FUNCTION__ << ", error, " << key << ", " << pairedFnp.first << ", had an empty r1 or r2 file list" << "\n";
-										ss << "R1:" << pairedFnp.second.r1_fnp << "\n";
-										ss << "R2:" << pairedFnp.second.r2_fnp << "\n";
-										throw std::runtime_error{ss.str()};
-									}else{
-										sampleOpts.emplace_back(SeqIOOptions::genPairedInGz(pairedFnp.second.r1_fnp, pairedFnp.second.r2_fnp));
-										sampleOpts.back().outFormat_ = SeqIOOptions::outFormats::FASTQPAIREDGZ;
-										sampleOpts.back().out_.outExtention_ = "_R1.fastq.gz";
-										sampleOpts.back().revComplMate_ = true;
-									}
-								}
-							}
-							if(success){
-								currentSamplesExtracted.emplace_back(key);
-								auto samplePars = pars.createForSample(key);
-								MipExtractor mExtractor(pars.verbose_);
-								mExtractor.extractFilterSampleForMipsPairedStitch(sampleOpts,
-																																	mipMaster,
-																																	*alignerObjForFamilyDet,
-																																	*alignerObjForStitching,
-																																	samplePars);
-							}
-							log["sample"] = key;
-							log["time"] = watch.totalTime();
-							log["out"] = out.str();
-							log["err"] = err.str();
-							log["success"] = njh::json::toJson(success);
-							currentLogs[key] = log;
-						}
-						{
-							std::lock_guard<std::mutex> lock(logsMut);
-							addOtherVec(samplesExtracted, currentSamplesExtracted);
-							for(const auto & keyLog : currentLogs){
-								logs[keyLog.first] = keyLog.second;
-							}
-						}
-					};
+	VecStr failedSamples;
+	const std::string outputDirectory = mipMaster.directoryMaster_.masterDir_.string();
+	auto extractFiles = [&]() {
+		std::string key;
+		auto alignerObjForFamilyDet = aligners.popAligner();
+		auto alignerObjForStitching = alignersForStitching.popAligner();
+		while (filesKeys.getVal(key)) {
+			Json::Value log;
+			njh::stopWatch watch;
+			bool success = false;
+			ExtractSampleResult res;
+			try {
+				res = extractOneSample(key, readPairs.at(key), pars.dir, pars, mipMaster,
+						*alignerObjForFamilyDet, *alignerObjForStitching, outputDirectory, true);
+				success = true;
+			} catch (std::exception & e) {
+				log["error"] = e.what();
+			}
+			log["sample"] = key;
+			log["time"] = watch.totalTime();
+			log["success"] = njh::json::toJson(success);
+			log["extracted"] = njh::json::toJson(res.extracted);
+			for (const auto & w : res.warnings) {
+				log["warnings"].append(w);
+			}
+			std::lock_guard<std::mutex> lock(logsMut);
+			if (!success) {
+				std::cerr << "Error extracting sample " << key << ": " << log["error"].asString() << std::endl;
+				failedSamples.emplace_back(key);
+			} else if (res.extracted) {
+				samplesExtracted.emplace_back(key);
+			}
+			for (const auto & w : res.warnings) {
+				std::cerr << "Warning for sample " << key << ": " << w << std::endl;
+			}
+			logs[key] = log;
+		}
+	};
 	std::vector<std::thread> threads;
 	for (uint32_t tNum = 0; tNum < pars.numThreads; ++tNum) {
-		threads.emplace_back(
-						extractFiles,
-						std::cref(mipMaster.directoryMaster_.masterDir_.string()),
-						std::cref(readPairs));
+		threads.emplace_back(extractFiles);
 	}
 	njh::concurrent::joinAllThreads(threads);
 	logFile << logs << std::endl;
@@ -1215,6 +992,13 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 	njh::sort(samplesExtracted);
 
 	if(!samplesExtracted.empty()) samplesExtractedFile << njh::conToStr(samplesExtracted, "\n") << std::endl;
+	if (!failedSamples.empty()) {
+		njh::sort(failedSamples);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, extraction failed for " << failedSamples.size()
+				<< " sample(s): " << njh::conToStr(failedSamples, ", ") << "; see the errors above and the extraction log" << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 
 	return 0;
 }

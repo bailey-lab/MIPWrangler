@@ -211,17 +211,28 @@ int mipsterAnalysisRunner::mipCorrectForContamWithSameBarcodesMultiple(
 			mipMaster.names_->mips_);
 	std::mutex logMut;
 	auto & pairingLog = logInfo["PerMip"];
-	auto runCorrectForContamWithSameBarcodes = [&logMut,&pairingLog](njh::concurrent::LockableQueue<std::string>& mipsQueue,
+	VecStr failedMips;
+	auto runCorrectForContamWithSameBarcodes = [&logMut,&pairingLog,&failedMips](njh::concurrent::LockableQueue<std::string>& mipsQueue,
 			const mipCorrectForContamWithSameBarcodesParsMultiple& pars,
 			const SetUpMaster & mipMaster){
 		std::string mipName = "";
 		while (mipsQueue.getVal(mipName)) {
 			njh::stopWatch watch;
 			auto currentSampPars = pars.createForMip(mipName);
-			correctForContamForMipFam(currentSampPars,mipMaster);
+			std::string error;
+			try {
+				correctForContamForMipFam(currentSampPars,mipMaster);
+			} catch (std::exception & e) {
+				error = e.what();
+			}
 			{
 				std::lock_guard<std::mutex> logLock(logMut);
 				auto & currentPair = pairingLog[mipName];
+				if (!error.empty()) {
+					currentPair["error"] = error;
+					std::cerr << "Error in contamination correction for mip family " << mipName << ": " << error << std::endl;
+					failedMips.emplace_back(mipName);
+				}
 				currentPair["mip"] = mipName;
 				currentPair["runTime"] = watch.totalTimeFormatted(6);
 			}
@@ -239,6 +250,15 @@ int mipsterAnalysisRunner::mipCorrectForContamWithSameBarcodesMultiple(
 	}
 	logInfo["totalRunTime"] = setUp.timer_.totalTimeFormatted(6);
 	logFile << logInfo;
+	logFile.close();
+	if (!failedMips.empty()) {
+		njh::sort(failedMips);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, contamination correction (mipFamily) failed for " << failedMips.size()
+				<< ": " << njh::conToStr(failedMips, ", ") << "; see the errors above and the log in "
+				<< mipMaster.directoryMaster_.logsDir_ << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 
 	return 0;
 }

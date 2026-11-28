@@ -308,7 +308,7 @@ void runClusteringForMipFamForSamp(const MipFamSamp &mipSampName,
 	}
 
 	if (bfs::exists(options.firstName_.parent_path()) && !pars.keepIntermediateFiles) {
-		njh::files::rmDirForce(options.firstName_.parent_path());
+		removeIntermediateDir(options.firstName_.parent_path());
 	}
 }
 
@@ -406,11 +406,17 @@ int mipsterAnalysisRunner::mipClusteringMultiple(const njh::progutils::CmdArgs &
 	alnPool.initAligners();
 
 	std::vector<MipFamSamp> allPairings = mipMaster.getPairsWithBarCor(pars.numThreads);
+	if (allPairings.empty()) {
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, found no barcode corrected reads for any sample and mip family in " << mipMaster.directoryMaster_.masterDir_ << ", run the barcode correction (mipBarcodeCorrectionMultiple) first" << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 	njh::concurrent::LockableQueue<MipFamSamp> pairQueue(allPairings);
+	VecStr failedPairs;
 
 	auto & pairingLog = logInfo["PerMipSample"];
 	std::mutex logMut;
-	auto runMipSamp = [&alnPool,&pairQueue,&pars,&setUp,&logMut,&pairingLog,&collapserObj](const SetUpMaster & mipMaster){
+	auto runMipSamp = [&alnPool,&pairQueue,&pars,&setUp,&logMut,&pairingLog,&collapserObj,&failedPairs](const SetUpMaster & mipMaster){
 		MipFamSamp mipSamp("", "");
 		//std::cout << std::this_thread::get_id() << " " << __LINE__ << std::endl;
 
@@ -422,11 +428,17 @@ int mipsterAnalysisRunner::mipClusteringMultiple(const njh::progutils::CmdArgs &
 //			std::cout << std::this_thread::get_id() << " samp: " << mipSamp.samp_ << " mipFam: " << mipSamp.mipFam_  << __LINE__ << std::endl;
 			njh::stopWatch watch;
 			auto sampPars = pars.createForSample(mipSamp.samp_);
-			SampleDirectoryMaster sampDirMaster(mipMaster.directoryMaster_, mipSamp);
-			sampDirMaster.checkForClusDirectoryThrow(pars.cacheAlignments);
-			runClusteringForMipFamForSamp(mipSamp, sampDirMaster, pars, setUp.pars_, *curAlignerObj, collapserObj);
-
 			auto & currentPair = currrentPairingLog[mipSamp.samp_ + "_" + mipSamp.mipFam_];
+			try {
+				SampleDirectoryMaster sampDirMaster(mipMaster.directoryMaster_, mipSamp);
+				sampDirMaster.checkForClusDirectoryThrow(pars.cacheAlignments);
+				runClusteringForMipFamForSamp(mipSamp, sampDirMaster, pars, setUp.pars_, *curAlignerObj, collapserObj);
+			} catch (std::exception & e) {
+				currentPair["error"] = e.what();
+				std::lock_guard<std::mutex> logLock(logMut);
+				std::cerr << "Error in clustering for sample " << mipSamp.samp_ << ", mip family " << mipSamp.mipFam_ << ": " << e.what() << std::endl;
+				failedPairs.emplace_back(mipSamp.samp_ + ":" + mipSamp.mipFam_);
+			}
 			currentPair["sample"] = mipSamp.samp_;
 			currentPair["mip"] = mipSamp.mipFam_;
 			currentPair["runTime"] = watch.totalTimeFormatted(6);
@@ -476,6 +488,15 @@ int mipsterAnalysisRunner::mipClusteringMultiple(const njh::progutils::CmdArgs &
 
 	logInfo["totalRunTime"] = setUp.timer_.totalTimeFormatted(6);
 	logFile << logInfo;
+	logFile.close();
+	if (!failedPairs.empty()) {
+		njh::sort(failedPairs);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, clustering (sample:mipFamily) failed for " << failedPairs.size()
+				<< ": " << njh::conToStr(failedPairs, ", ") << "; see the errors above and the log in "
+				<< mipMaster.directoryMaster_.logsDir_ << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 	return 0;
 }
 

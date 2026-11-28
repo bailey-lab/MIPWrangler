@@ -208,13 +208,13 @@ void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 			filterStats.addFilterStat(tarStat);
 		}
 		if (bfs::exists(options.firstName_.parent_path()) && !pars.keepIntermediateFiles) {
-			njh::files::rmDirForce(options.firstName_.parent_path());
+			removeIntermediateDir(options.firstName_.parent_path());
 		}
 	}
 	if (foundNone) {
 		//didn't find any extracted reads remove the directory created so it doesn't look like we did
 		writer.closeOut();
-		njh::files::rmDirForce(mipFamilyDir);
+		removeIntermediateDir(mipFamilyDir);
 	} else {
 		std::ofstream filterInfoFile;
 		openTextFile(filterInfoFile,
@@ -325,7 +325,13 @@ int mipsterAnalysisRunner::mipBarcodeCorrectionMultiple(const njh::progutils::Cm
 		std::cout << "Creating mip and sample parings" << std::endl;
 	}
 	std::vector<MipFamSamp> allPairings = mipMaster.getPairsWithExtracted(pars.numThreads);
+	if (allPairings.empty()) {
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, found no extracted reads for any sample and mip family in " << mipMaster.directoryMaster_.masterDir_ << ", run the extraction (mipExtractByArmMultiple) first" << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 	njh::concurrent::LockableQueue<MipFamSamp> pairQueue(allPairings);
+	VecStr failedPairs;
 	if(setUp.pars_.debug_){
 		std::cout << "Creating aligner pool" << std::endl;
 	}
@@ -337,7 +343,7 @@ int mipsterAnalysisRunner::mipBarcodeCorrectionMultiple(const njh::progutils::Cm
 	alnPool.initAligners();
 	auto & pairingLog = logInfo["PerMipSample"];
 	std::mutex logMut;
-	auto runMipSamp = [&alnPool,&pairQueue,&pars,&setUp,&logMut,&pairingLog](const SetUpMaster & mipMaster){
+	auto runMipSamp = [&alnPool,&pairQueue,&pars,&setUp,&logMut,&pairingLog,&failedPairs](const SetUpMaster & mipMaster){
 		MipFamSamp mipSamp("", "");
 		auto curAlignerObj = alnPool.popAligner();
 		Json::Value currrentPairingLog;
@@ -352,12 +358,19 @@ int mipsterAnalysisRunner::mipBarcodeCorrectionMultiple(const njh::progutils::Cm
 			if(setUp.pars_.debug_){
 				std::cout << "Mip " <<  mipSamp.mipFam_ << " does have reads, correcting with barcodes" << std::endl;
 			}
-			runBarCorForMipFamForSamp(mipSamp, mipMaster, *curAlignerObj, setUp.pars_, sampPars,sampDirMaster);
+			auto & currentPair = currrentPairingLog[mipSamp.samp_ + "_" + mipSamp.mipFam_];
+			try {
+				runBarCorForMipFamForSamp(mipSamp, mipMaster, *curAlignerObj, setUp.pars_, sampPars,sampDirMaster);
+			} catch (std::exception & e) {
+				currentPair["error"] = e.what();
+				std::lock_guard<std::mutex> logLock(logMut);
+				std::cerr << "Error in barcode correction for sample " << mipSamp.samp_ << ", mip family " << mipSamp.mipFam_ << ": " << e.what() << std::endl;
+				failedPairs.emplace_back(mipSamp.samp_ + ":" + mipSamp.mipFam_);
+			}
 			if(setUp.pars_.debug_){
 				std::cout << "Done correcting with barcodes for mip: " << mipSamp.mipFam_
 						<< " in samp: " << mipSamp.samp_ <<  std::endl;
 			}
-			auto & currentPair = currrentPairingLog[mipSamp.samp_ + "_" + mipSamp.mipFam_];
 			currentPair["sample"] = mipSamp.samp_;
 			currentPair["mip"] = mipSamp.mipFam_;
 			currentPair["runTime"] = watch.totalTimeFormatted(6);
@@ -391,6 +404,15 @@ int mipsterAnalysisRunner::mipBarcodeCorrectionMultiple(const njh::progutils::Cm
 	}
 	logInfo["totalRunTime"] = setUp.timer_.totalTimeFormatted(6);
 	logFile << logInfo;
+	logFile.close();
+	if (!failedPairs.empty()) {
+		njh::sort(failedPairs);
+		std::stringstream ss;
+		ss << __PRETTY_FUNCTION__ << ", error, barcode correction (sample:mipFamily) failed for " << failedPairs.size()
+				<< ": " << njh::conToStr(failedPairs, ", ") << "; see the errors above and the log in "
+				<< mipMaster.directoryMaster_.logsDir_ << "\n";
+		throw std::runtime_error { ss.str() };
+	}
 	return 0;
 }
 
