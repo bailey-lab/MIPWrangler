@@ -289,7 +289,12 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		if (bfs::exists(allInfoOutFnp)) {
 			bfs::remove(allInfoOutFnp);
 		}
-		bfs::copy_file(workAllInfo, allInfoOutFnp);
+		if (bfs::exists(workAllInfo)) {
+			bfs::copy_file(workAllInfo, allInfoOutFnp);
+		} else {
+			//no haplotypes passed for any family of the batch
+			OutputStream emptyOut{OutOptions(allInfoOutFnp)};
+		}
 		// every sample's clusters before the population level filtering (the per sample clustering info)
 		OutOptions clusOpts(sampleClustersOutFnp);
 		clusOpts.overWriteFile_ = overWrite;
