@@ -37,106 +37,165 @@ MipExtractor::MipExtractor(){};
 MipExtractor::MipExtractor(bool verbose): verbose_(verbose){};
 
 
-void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqIOOptions> & sampleIOOpts,
-		const SetUpMaster & mipMaster,
+namespace {
+
+/**@brief stitch a pair that was assigned to mip and run the quality checks on the stitched read
+ *
+ * Failed reads get meta data added to their names saying why they failed, passed reads get their barcodes added
+ */
+MipExtractor::AssignedPairOutcome processAssignedPair(PairedRead & seq, const Mip & mip,
+		PairedReadProcessor & pProcessor,
+		PairedReadProcessor::ProcessedResultsCounts & counts,
+		aligner & alignerObjForStitching, const QualFilteringPars & qFilPars) {
+	MipExtractor::AssignedPairOutcome ret;
+	++counts.total;
+	auto stitchedRes = pProcessor.processPairedEnd(seq, counts, alignerObjForStitching);
+	ret.status_ = stitchedRes.status_;
+	if (njh::notIn(stitchedRes.status_, mip.allowableStatuses)) {
+		ret.eCase_ = SinlgeMipExtractInfo::extractCase::BADSTITCH;
+		ret.stitchFailed_ = true;
+		MetaDataInName failedStitchingMeta;
+		failedStitchingMeta.addMeta("failedStitchCase", PairedReadProcessor::getOverlapStatusStr(stitchedRes.status_));
+		seq.seqBase_.name_.append(failedStitchingMeta.createMetaName());
+		seq.mateSeqBase_.name_.append(failedStitchingMeta.createMetaName());
+		return ret;
+	}
+	ret.stitched_ = stitchedRes.combinedSeq_;
+	if (mip.getPossibleExtArmPos(*ret.stitched_).empty()) {
+		MetaDataInName failedQcMeta;
+		failedQcMeta.addMeta("failed", "ArmsNoLongerMatch");
+		ret.stitched_->name_.append(failedQcMeta.createMetaName());
+		ret.eCase_ = SinlgeMipExtractInfo::extractCase::BADSTITCH;
+		ret.armsNoLongerMatch_ = true;
+		return ret;
+	}
+	ret.eCase_ = mip.checkRead(*ret.stitched_, qFilPars);
+	const auto failedQaulifierName = MipExtractionStats::getNameForCase(ret.eCase_);
+	if (!failedQaulifierName.empty()) {
+		MetaDataInName failedQcMeta;
+		failedQcMeta.addMeta("failed", '_' == failedQaulifierName.front() ? failedQaulifierName.substr(1) : failedQaulifierName);
+		ret.stitched_->name_.append(failedQcMeta.createMetaName());
+		return ret;
+	}
+	BarcodeInfo barInfo = mip.determineExtBarcode(*ret.stitched_);
+	mip.determineLigBarcode(*ret.stitched_, barInfo);
+	MetaDataInName barMeta;
+	barMeta.addMeta("extBar", barInfo.extBar_);
+	if (!barInfo.ligBar_.empty()) {
+		barMeta.addMeta("ligBar", barInfo.ligBar_);
+	}
+	barMeta.addMeta("fullBar_", barInfo.fullBar_);
+	ret.stitched_->name_.append(barMeta.createMetaName());
+	ret.passed_ = true;
+	return ret;
+}
+
+/**@brief The legacy outputs, a fastq per mip target in the sample's extraction directory plus the filtered off reads
+ *
+ */
+class LegacyFileSink : public MipExtractor::StitchedReadSink {
+public:
+	LegacyFileSink(const std::vector<SeqIOOptions> & sampleIOOpts,
+			const SampleDirectoryMaster & sampDirMaster, const VecStr & allMipTargets,
+			const mipIllumArmExtractionPars & pars) :
+			pars_(pars) {
+		bfs::path filteredOffDir = njh::files::makeDir(sampDirMaster.extractDir_.string(), njh::files::MkdirPar("filteredOff"));
+		mipOuts_.setOpenLimit(pars.fileOpenLimit_/2);
+		mipOuts_.setCacheLimit(pars.seqOutCacheLimit_);
+		mipStitchedOuts_.setOpenLimit(pars.fileOpenLimit_/2);
+		mipStitchedOuts_.setCacheLimit(pars.seqOutCacheLimit_);
+		mipOuts_.addReader("indeterminate",
+				SeqIOOptions(njh::files::make_path(filteredOffDir, "indeterminate").string(),  sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
+		mipOuts_.addReader("unmatchedReads",
+				SeqIOOptions(njh::files::make_path(filteredOffDir, "unmatchedReads").string(), sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
+		mipOuts_.addReader("smallFragment",
+				SeqIOOptions(njh::files::make_path(filteredOffDir, "smallFragment").string(),  sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
+		auto forStitchedOut = sampleIOOpts.front().out_;
+		forStitchedOut.outExtention_ = ".fastq.gz";
+		for (const auto & mip : allMipTargets) {
+			bfs::path mipDirectory = njh::files::makeDir(sampDirMaster.extractDir_.string(), njh::files::MkdirPar(mip));
+			mipOuts_.addReader(mip,
+					SeqIOOptions(njh::files::make_path(sampDirMaster.extractDir_.string(), mip, mip),
+							sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
+			mipOuts_.addReader(mip + "_filteredOff",
+					SeqIOOptions(njh::files::make_path(mipDirectory, mip + "_filteredOff" ),
+							sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_) );
+			if(pars.writeOutInitialExtractedPairs){
+				mipOuts_.addReader(mip + "_initial",
+						SeqIOOptions(njh::files::make_path(mipDirectory, mip + "_initial" ),
+								sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_) );
+			}
+			mipStitchedOuts_.addReader(mip,
+					SeqIOOptions(njh::files::make_path(sampDirMaster.extractDir_.string(), mip, mip),
+							SeqIOOptions::outFormats::FASTQGZ, forStitchedOut));
+			mipStitchedOuts_.addReader(mip + "_filteredOff",
+					SeqIOOptions(njh::files::make_path(mipDirectory, mip + "_filteredOff" ),
+							SeqIOOptions::outFormats::FASTQGZ, forStitchedOut) );
+		}
+	}
+
+	void unmatched(const PairedRead & seq) override {
+		mipOuts_.add("unmatchedReads", seq);
+	}
+	void indeterminate(const PairedRead & seq) override {
+		if(pars_.writeOutFilteredReads){
+			mipOuts_.add("indeterminate", seq);
+		}
+	}
+	void initialPair(const std::string & mipName, const PairedRead & seq) override {
+		if(pars_.writeOutInitialExtractedPairs){
+			mipOuts_.add(mipName + "_initial", seq);
+		}
+	}
+	void failedStitch(const std::string & mipName, const PairedRead & seq) override {
+		if(pars_.writeOutFilteredReads){
+			mipOuts_.add(mipName + "_filteredOff", seq);
+		}
+	}
+	void stitched(const std::string & mipName, const seqInfo & read, bool passed) override {
+		if(passed){
+			mipStitchedOuts_.add(mipName, read);
+		}else if(pars_.writeOutFilteredReads){
+			mipStitchedOuts_.add(mipName + "_filteredOff", read);
+		}
+	}
+	void close() {
+		mipOuts_.closeOutAll();
+		mipStitchedOuts_.closeOutAll();
+	}
+private:
+	const mipIllumArmExtractionPars & pars_;
+	MultiSeqOutCache<PairedRead> mipOuts_;
+	MultiSeqOutCache<seqInfo> mipStitchedOuts_;
+};
+
+}  // namespace
+
+
+MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
+		const std::vector<SeqIOOptions> & sampleIOOpts,
+		const MipCollection & mips,
+		const VecStr & allMipTargets,
 		aligner & alignerObjForFamilyDet,
 		aligner & alignerObjForStitching,
-		const mipIllumArmExtractionPars & pars){
-
-	njh::stopWatch watch;
-	//std::cout << "On Thread: " << std::this_thread::get_id() << std::endl;
-	SampleDirectoryMaster sampDirMaster(mipMaster.directoryMaster_, MipFamSamp("", pars.sampleName));
-	sampDirMaster.createExtractDirectory(pars.overWriteDirs);
-	alignerObjForStitching.numberOfAlingmentsDone_ = 0;
-	alignerObjForFamilyDet.resetAlnCache();
-	alignerObjForFamilyDet.processAlnInfoInputNoCheck(sampDirMaster.extractAlnCacheDir_.string(), verbose_);
-	//set up sub directories
-	bfs::path filteredOffDir = njh::files::makeDir(sampDirMaster.extractDir_.string(), njh::files::MkdirPar("filteredOff"));
-
-	//create read stitcher
-
+		const mipIllumArmExtractionPars & pars,
+		StitchedReadSink & sink) {
+	StitchExtractionResults ret(pars.sampleName);
 	PairedReadProcessor pProcessor(pars.processPairPars_);
-
-	//create out files
-	MultiSeqOutCache<PairedRead> mipOuts;
-	mipOuts.setOpenLimit(pars.fileOpenLimit_/2);
-	mipOuts.setCacheLimit(pars.seqOutCacheLimit_);
-
-	MultiSeqOutCache<seqInfo> mipStitchedOuts;
-	mipStitchedOuts.setOpenLimit(pars.fileOpenLimit_/2);
-	mipStitchedOuts.setCacheLimit(pars.seqOutCacheLimit_);
-
-	mipOuts.addReader("indeterminate",
-			SeqIOOptions(njh::files::make_path(filteredOffDir, "indeterminate").string(),  sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
-	mipOuts.addReader("unmatchedReads",
-			SeqIOOptions(njh::files::make_path(filteredOffDir, "unmatchedReads").string(), sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
-	mipOuts.addReader("smallFragment",
-			SeqIOOptions(njh::files::make_path(filteredOffDir, "smallFragment").string(),  sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
-
-	//extraction counts
-	MipExtractionStats allExtractStats(pars.sampleName);
-	allExtractStats.minCaptureLength_ = pars.minCaptureLength;
+	ret.stats_.minCaptureLength_ = pars.minCaptureLength;
 	if (pars.qFilPars_.checkingQFrac_) {
-		allExtractStats.qualCheckStr = "failed_q"
+		ret.stats_.qualCheckStr = "failed_q"
 				+ estd::to_string(pars.qFilPars_.qualCheck_) + "<"
 				+ estd::to_string(pars.qFilPars_.qualCheckCutOff_);
 	} else if (pars.qFilPars_.checkingQWindow) {
-		allExtractStats.qualCheckStr = "failed_qW" + pars.qFilPars_.qualWindow_;
+		ret.stats_.qualCheckStr = "failed_qW" + pars.qFilPars_.qualWindow_;
 	} else {
-		allExtractStats.qualCheckStr = "failed_quality(noneDone)";
+		ret.stats_.qualCheckStr = "failed_quality(noneDone)";
 	}
-
-	std::unordered_map<std::string, PairedReadProcessor::ProcessedResultsCounts> pairStitchingCounts;
-
-//	VecStr filterOutNames = { "_failedQuality", "_failedLigation", "_failedMinLen", "_containsNs", "_badStitch" };
-	auto forStitchedOut = sampleIOOpts.front().out_;
-	forStitchedOut.outExtention_ = ".fastq.gz";
-
-	VecStr allMipTargets = mipMaster.getAllMipTargets();
 	for (const auto & mip : allMipTargets) {
-		bfs::path mipDirectory = njh::files::makeDir(sampDirMaster.extractDir_.string(), njh::files::MkdirPar(mip));
-
-		mipOuts.addReader(mip,
-				SeqIOOptions(
-						njh::files::make_path(sampDirMaster.extractDir_.string(), mip, mip),
-						sampleIOOpts.front().outFormat_, sampleIOOpts.front().out_));
-		mipOuts.addReader(mip + "_filteredOff",
-				SeqIOOptions(
-						njh::files::make_path(mipDirectory, mip
-								+ "_filteredOff" ), sampleIOOpts.front().outFormat_,
-										sampleIOOpts.front().out_) );
-
-		if(pars.writeOutInitialExtractedPairs){
-			mipOuts.addReader(mip + "_initial",
-					SeqIOOptions(
-							njh::files::make_path(mipDirectory, mip
-									+ "_initial" ), sampleIOOpts.front().outFormat_,
-											sampleIOOpts.front().out_) );
-		}
-
-		mipStitchedOuts.addReader(mip,
-				SeqIOOptions(
-						njh::files::make_path(sampDirMaster.extractDir_.string(), mip, mip),
-						SeqIOOptions::outFormats::FASTQGZ, forStitchedOut));
-
-		mipStitchedOuts.addReader(mip + "_filteredOff",
-				SeqIOOptions(
-						njh::files::make_path(mipDirectory, mip
-								+ "_filteredOff" ),
-						SeqIOOptions::outFormats::FASTQGZ, forStitchedOut) );
-
-		pairStitchingCounts[mip] = PairedReadProcessor::ProcessedResultsCounts{};
-
+		ret.pairStitchingCounts_[mip] = PairedReadProcessor::ProcessedResultsCounts{};
 	}
-
-
-//  std::cout << __FILE__ << " : " << __LINE__ << " : " << __PRETTY_FUNCTION__ << std::endl;
-
-
-
-
 	for(const auto & sampleIOOpt : sampleIOOpts){
-		//read in reads
 		SeqIO readerOpt(sampleIOOpt);
 		readerOpt.openIn();
 		if (verbose_) {
@@ -144,38 +203,29 @@ void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqI
 		}
 		PairedRead seq;
 		uint32_t readCount = 1;
-		//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 		while (readerOpt.readNextRead(seq)) {
 			if (readCount % 100 == 0 && verbose_) {
 				std::cout << "\r" << "currently on " << readCount;
 				std::cout.flush();
 			}
 			++readCount;
+			++ret.totalPairs_;
 			//get length and resize aligner vector if needed
 			uint64_t maxLen = alignerObjForFamilyDet.parts_.maxSize_;
 			readVec::getMaxLength(seq, maxLen);
-			//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-
 			if (maxLen > alignerObjForFamilyDet.parts_.maxSize_) {
 				alignerObjForFamilyDet.parts_.setMaxSize(maxLen);
 			}
 			if (maxLen > alignerObjForStitching.parts_.maxSize_) {
 				alignerObjForStitching.parts_.setMaxSize(maxLen);
 			}
-			//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-			// bool found = false;
 			//ordered by mip name so ties and the fallback for reads with only an extension arm match are the same on every platform
 			std::map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
 			std::map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
-			//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-
 			for (const auto & mKey : allMipTargets) {
-				const auto & mip = mipMaster.mips_->mips_.at(mKey);
-				//check arm
+				const auto & mip = mips.mips_.at(mKey);
 				auto armPosMotif = mip.getPossibleExtArmPos(seq.seqBase_);
-				//if found arm and at the right position continue on;
 				if (!armPosMotif.empty()) {
-					// found = true;
 					possibleExtArms.emplace(mip.name_, armPosMotif);
 					auto ligArmPosMotif = mip.getPossibleLigArmPos(seq.mateSeqBase_);
 					if(!ligArmPosMotif.empty()){
@@ -183,220 +233,41 @@ void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqI
 					}
 				}
 			}
-			//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
+			//determine which mip the pair belongs to
+			const Mip * assigned = nullptr;
+			Mip bestInFamily;
 			if(possibleArms.empty()){
 				if(possibleExtArms.empty()){
-					//no matches found
-					allExtractStats.increaseUnmatched();
-					mipOuts.add("unmatchedReads", seq);
+					ret.stats_.increaseUnmatched();
+					sink.unmatched(seq);
 				}else if(possibleExtArms.size() == 1){
-					const auto & mip = mipMaster.mips_->mips_.at(possibleExtArms.begin()->first);
-
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					//stitching
-					++pairStitchingCounts[mip.name_].total;
-					auto stitchedRes = pProcessor.processPairedEnd(seq,pairStitchingCounts[mip.name_], alignerObjForStitching);
-
-					//for now just accepting r1 ends in r2 (no overlaps or perfect overlaps)
-					SinlgeMipExtractInfo::extractCase eCase{SinlgeMipExtractInfo::extractCase::NONE};
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					if (njh::notIn(stitchedRes.status_, mip.allowableStatuses)) {
-					//if(stitchedRes.status_ != PairedReadProcessor::ReadPairOverLapStatus::R1ENDSINR2){
-//					if (stitchedRes.status_ == PairedReadProcessor::ReadPairOverLapStatus::NONE ||
-//							 stitchedRes.status_== PairedReadProcessor::ReadPairOverLapStatus::NOOVERLAP) {
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-						eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-						//log and write read
-						MetaDataInName failedStitchingMeta;
-						failedStitchingMeta.addMeta("failedStitchCase", PairedReadProcessor::getOverlapStatusStr(stitchedRes.status_));
-						seq.seqBase_.name_.append(failedStitchingMeta.createMetaName());
-						seq.mateSeqBase_.name_.append(failedStitchingMeta.createMetaName());
-						if(pars.writeOutFilteredReads){
-							mipOuts.add(mip.name_ + "_filteredOff", seq);
-						}
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					} else {
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-						//quality control
-						std::string failedQaulifierName;
-						if(mip.getPossibleExtArmPos(*stitchedRes.combinedSeq_).empty()){
-							MetaDataInName failedQcMeta;
-							failedQcMeta.addMeta("failed", "ArmsNoLongerMatch");
-							stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-							failedQaulifierName = "_filteredOff";
-							eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-						} else {
-							eCase = mip.checkRead(*stitchedRes.combinedSeq_, pars.qFilPars_);
-							failedQaulifierName = MipExtractionStats::getNameForCase(eCase);
-							if(!failedQaulifierName.empty()){
-								MetaDataInName failedQcMeta;
-								failedQcMeta.addMeta("failed", '_' == failedQaulifierName.front()? failedQaulifierName.substr(1) : failedQaulifierName);
-								stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-								failedQaulifierName = "_filteredOff";
-							} else {
-								//stitchedRes.combinedSeq_->outPutSeqAnsi(std::cout);
-								BarcodeInfo barInfo = mip.determineExtBarcode(*stitchedRes.combinedSeq_);
-								mip.determineLigBarcode(*stitchedRes.combinedSeq_, barInfo);
-								MetaDataInName barMeta;
-								barMeta.addMeta("extBar", barInfo.extBar_);
-								if (!barInfo.ligBar_.empty()) {
-									barMeta.addMeta("ligBar", barInfo.ligBar_);
-								}
-								barMeta.addMeta("fullBar_", barInfo.fullBar_);
-								stitchedRes.combinedSeq_->name_.append(barMeta.createMetaName());
-							}
-						}
-						//log and write read
-						if(pars.writeOutFilteredReads || "_filteredOff" !=  failedQaulifierName ){
-							mipStitchedOuts.add(mip.name_ + failedQaulifierName, *stitchedRes.combinedSeq_);
-						}
-					}
-					allExtractStats.increaseCount(mip.name_, eCase);
+					//only the extension arm matched, the ligation arm check in the qc will fail it if it's bad
+					assigned = &mips.mips_.at(possibleExtArms.begin()->first);
 				}else{
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					const auto & initialMip = mipMaster.mips_->mips_.at(possibleExtArms.begin()->first);
-					auto currentMip = mipMaster.mips_->determineBestMipInFamily(seq, initialMip, alignerObjForFamilyDet);
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					//stitching
-					++pairStitchingCounts[currentMip.name_].total;
-					auto stitchedRes = pProcessor.processPairedEnd(seq,pairStitchingCounts[currentMip.name_], alignerObjForStitching);
-					//for now just accepting r1 ends in r2 (no overlaps or perfect overlaps)
-					SinlgeMipExtractInfo::extractCase eCase{SinlgeMipExtractInfo::extractCase::NONE};
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					if (njh::notIn(stitchedRes.status_, currentMip.allowableStatuses)) {
-					// if(stitchedRes.status_ != PairedReadProcessor::ReadPairOverLapStatus::R1ENDSINR2){
-//					if (stitchedRes.status_ == PairedReadProcessor::ReadPairOverLapStatus::NONE ||
-//							 stitchedRes.status_== PairedReadProcessor::ReadPairOverLapStatus::NOOVERLAP) {
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-						eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-						//log and write read
-						MetaDataInName failedStitchingMeta;
-						failedStitchingMeta.addMeta("failedStitchCase", PairedReadProcessor::getOverlapStatusStr(stitchedRes.status_));
-						seq.seqBase_.name_.append(failedStitchingMeta.createMetaName());
-						seq.mateSeqBase_.name_.append(failedStitchingMeta.createMetaName());
-						if(pars.writeOutFilteredReads){
-							mipOuts.add(currentMip.name_ + "_filteredOff", seq);
-						}
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					}else{
-						//quality control
-						std::string failedQaulifierName;
-						if(currentMip.getPossibleExtArmPos(*stitchedRes.combinedSeq_).empty()){
-							MetaDataInName failedQcMeta;
-							failedQcMeta.addMeta("failed", "ArmsNoLongerMatch");
-							stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-							failedQaulifierName = "_filteredOff";
-							eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-						} else {
-							eCase = currentMip.checkRead(*stitchedRes.combinedSeq_, pars.qFilPars_);
-							failedQaulifierName = MipExtractionStats::getNameForCase(eCase);
-							if(!failedQaulifierName.empty()){
-								MetaDataInName failedQcMeta;
-								failedQcMeta.addMeta("failed", '_' == failedQaulifierName.front()? failedQaulifierName.substr(1) : failedQaulifierName);
-								stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-								failedQaulifierName = "_filteredOff";
-							} else {
-								//stitchedRes.combinedSeq_->outPutSeqAnsi(std::cout);
-								BarcodeInfo barInfo = currentMip.determineExtBarcode(*stitchedRes.combinedSeq_);
-								currentMip.determineLigBarcode(*stitchedRes.combinedSeq_, barInfo);
-								MetaDataInName barMeta;
-								barMeta.addMeta("extBar", barInfo.extBar_);
-								if (!barInfo.ligBar_.empty()) barMeta.addMeta("ligBar", barInfo.ligBar_);
-								barMeta.addMeta("fullBar_", barInfo.fullBar_);
-								stitchedRes.combinedSeq_->name_.append(barMeta.createMetaName());
-							}
-						}
-
-						//log and write read
-						if(pars.writeOutFilteredReads || "_filteredOff" !=  failedQaulifierName ){
-							mipStitchedOuts.add(currentMip.name_ + failedQaulifierName, *stitchedRes.combinedSeq_);
-						}
-					}
-					allExtractStats.increaseCount(currentMip.name_, eCase);
+					const auto & initialMip = mips.mips_.at(possibleExtArms.begin()->first);
+					bestInFamily = mips.determineBestMipInFamily(seq, initialMip, alignerObjForFamilyDet);
+					assigned = &bestInFamily;
 				}
 			} else if (1 == possibleArms.size()) {
-				//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-				//only one possible match
-				const auto & mip = mipMaster.mips_->mips_.at(possibleArms.begin()->first);
-
-
-				//stitching
-				auto stitchedRes = pProcessor.processPairedEnd(seq,pairStitchingCounts[mip.name_], alignerObjForStitching);
-				++pairStitchingCounts[mip.name_].total;
-				if(pars.writeOutInitialExtractedPairs){
-					mipOuts.add(mip.name_ + "_initial", seq);
-				}
-				//for now just accepting r1 ends in r2 (no overlaps or perfect overlaps)
-				SinlgeMipExtractInfo::extractCase eCase{SinlgeMipExtractInfo::extractCase::NONE};
-				//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-				if (njh::notIn(stitchedRes.status_, mip.allowableStatuses)) {
-				// if(stitchedRes.status_ != PairedReadProcessor::ReadPairOverLapStatus::R1ENDSINR2){
-//				if (stitchedRes.status_ == PairedReadProcessor::ReadPairOverLapStatus::NONE ||
-//						 stitchedRes.status_== PairedReadProcessor::ReadPairOverLapStatus::NOOVERLAP) {
-
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-					//log and write read
-					MetaDataInName failedStitchingMeta;
-					failedStitchingMeta.addMeta("failedStitchCase", PairedReadProcessor::getOverlapStatusStr(stitchedRes.status_));
-					seq.seqBase_.name_.append(failedStitchingMeta.createMetaName());
-					seq.mateSeqBase_.name_.append(failedStitchingMeta.createMetaName());
-					if(pars.writeOutFilteredReads){
-						mipOuts.add(mip.name_ + "_filteredOff", seq);
-					}
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-				}else{
-					//quality control
-					std::string failedQaulifierName;
-					if(mip.getPossibleExtArmPos(*stitchedRes.combinedSeq_).empty()){
-						MetaDataInName failedQcMeta;
-						failedQcMeta.addMeta("failed", "ArmsNoLongerMatch");
-						stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-						failedQaulifierName = "_filteredOff";
-						eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-					} else {
-						eCase = mip.checkRead(*stitchedRes.combinedSeq_, pars.qFilPars_);
-						failedQaulifierName = MipExtractionStats::getNameForCase(eCase);
-						if("" != failedQaulifierName){
-							MetaDataInName failedQcMeta;
-							failedQcMeta.addMeta("failed", '_' == failedQaulifierName.front()? failedQaulifierName.substr(1) : failedQaulifierName);
-							stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-							failedQaulifierName = "_filteredOff";
-						} else {
-							//stitchedRes.combinedSeq_->outPutSeqAnsi(std::cout);
-							BarcodeInfo barInfo = mip.determineExtBarcode(*stitchedRes.combinedSeq_);
-							mip.determineLigBarcode(*stitchedRes.combinedSeq_, barInfo);
-							MetaDataInName barMeta;
-							barMeta.addMeta("extBar", barInfo.extBar_);
-							if ("" != barInfo.ligBar_) barMeta.addMeta("ligBar", barInfo.ligBar_);
-							barMeta.addMeta("fullBar_", barInfo.fullBar_);
-							stitchedRes.combinedSeq_->name_.append(barMeta.createMetaName());
-						}
-					}
-					//log and write read
-					if(pars.writeOutFilteredReads || "_filteredOff" !=  failedQaulifierName ){
-						mipStitchedOuts.add(mip.name_ + failedQaulifierName, *stitchedRes.combinedSeq_);
-					}
-				}
-				allExtractStats.increaseCount(mip.name_, eCase);
+				assigned = &mips.mips_.at(possibleArms.begin()->first);
 			} else {
 				//multiple possible matches
 				uint32_t bestScore = 0;
 				std::vector<std::string> bestMips;
-				for(const auto & possible : possibleArms){
+				auto bestArmScores = [](const std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>> & possible){
 					uint32_t bestExtScore = 0;
 					uint32_t bestLigScore = 0;
-					for(const auto & ext : possible.second.first){
-						if(ext.score_ > bestExtScore){
-							bestExtScore = ext.score_;
-						}
+					for(const auto & ext : possible.first){
+						bestExtScore = std::max(bestExtScore, ext.score_);
 					}
-					for(const auto & lig : possible.second.second){
-						if(lig.score_ > bestLigScore){
-							bestLigScore = lig.score_;
-						}
+					for(const auto & lig : possible.second){
+						bestLigScore = std::max(bestLigScore, lig.score_);
 					}
-					uint32_t currentScore = bestLigScore + bestExtScore;
+					return std::make_pair(bestExtScore, bestLigScore);
+				};
+				for(const auto & possible : possibleArms){
+					auto scores = bestArmScores(possible.second);
+					uint32_t currentScore = scores.first + scores.second;
 					if (currentScore > bestScore) {
 						bestScore = currentScore;
 						bestMips.clear();
@@ -405,104 +276,23 @@ void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqI
 						bestMips.emplace_back(possible.first);
 					}
 				}
-				//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 				if(bestMips.size() == 1){
-					const auto & mip = mipMaster.mips_->mips_.at(bestMips.front());
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					//stitching
-					++pairStitchingCounts[mip.name_].total;
-					auto stitchedRes = pProcessor.processPairedEnd(seq,pairStitchingCounts[mip.name_], alignerObjForStitching);
-					//for now just accepting r1 ends in r2 (no overlaps or perfect overlaps)
-					SinlgeMipExtractInfo::extractCase eCase{SinlgeMipExtractInfo::extractCase::NONE};
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					if (njh::notIn(stitchedRes.status_, mip.allowableStatuses)) {
-					// if(stitchedRes.status_ != PairedReadProcessor::ReadPairOverLapStatus::R1ENDSINR2){
-//					if(stitchedRes.status_ == PairedReadProcessor::ReadPairOverLapStatus::NONE ||
-//						 stitchedRes.status_ == PairedReadProcessor::ReadPairOverLapStatus::NOOVERLAP){
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-						eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-						//log and write read
-						MetaDataInName failedStitchingMeta;
-						failedStitchingMeta.addMeta("failedStitchCase", PairedReadProcessor::getOverlapStatusStr(stitchedRes.status_));
-						seq.seqBase_.name_.append(failedStitchingMeta.createMetaName());
-						seq.mateSeqBase_.name_.append(failedStitchingMeta.createMetaName());
-						if(pars.writeOutFilteredReads){
-							mipOuts.add(mip.name_ + "_filteredOff", seq);
-						}
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					}else{
-						//quality control
-						std::string failedQaulifierName;
-						if(mip.getPossibleExtArmPos(*stitchedRes.combinedSeq_).empty()){
-							MetaDataInName failedQcMeta;
-							failedQcMeta.addMeta("failed", "ArmsNoLongerMatch");
-							stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-							failedQaulifierName = "_filteredOff";
-							eCase = SinlgeMipExtractInfo::extractCase::BADSTITCH;
-						} else {
-							eCase = mip.checkRead(*stitchedRes.combinedSeq_, pars.qFilPars_);
-							failedQaulifierName = MipExtractionStats::getNameForCase(eCase);
-							if("" != failedQaulifierName){
-								MetaDataInName failedQcMeta;
-								failedQcMeta.addMeta("failed", '_' == failedQaulifierName.front()? failedQaulifierName.substr(1) : failedQaulifierName);
-								stitchedRes.combinedSeq_->name_.append(failedQcMeta.createMetaName());
-								failedQaulifierName = "_filteredOff";
-							} else {
-								//stitchedRes.combinedSeq_->outPutSeqAnsi(std::cout);
-								BarcodeInfo barInfo = mip.determineExtBarcode(*stitchedRes.combinedSeq_);
-								mip.determineLigBarcode(*stitchedRes.combinedSeq_, barInfo);
-								MetaDataInName barMeta;
-								barMeta.addMeta("extBar", barInfo.extBar_);
-								if ("" != barInfo.ligBar_) barMeta.addMeta("ligBar", barInfo.ligBar_);
-								barMeta.addMeta("fullBar_", barInfo.fullBar_);
-								stitchedRes.combinedSeq_->name_.append(barMeta.createMetaName());
-							}
-						}
-						//log and write read
-						if(pars.writeOutFilteredReads || "_filteredOff" !=  failedQaulifierName ){
-							mipStitchedOuts.add(mip.name_ + failedQaulifierName, *stitchedRes.combinedSeq_);
-						}
-						//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-					}
-					allExtractStats.increaseCount(mip.name_, eCase);
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
+					assigned = &mips.mips_.at(bestMips.front());
 				}else if(bestMips.size() > 1){
-//					std::cout << __FILE_NAME__ << " " << __LINE__ << std::endl;
-//          std::cout << __FILE__ << " : " << __LINE__ << " : " << __PRETTY_FUNCTION__ << std::endl;
-//          std::cout << "bestMips.size(): " << bestMips.size() << std::endl;
-//          for(const auto & best : bestMips){
-//            std::cout << "\t" << best << std::endl;
-//          }
 					//too many matches found
-					allExtractStats.increaseIndeterminate();
+					ret.stats_.increaseIndeterminate();
 					MetaDataInName indeterminateMeta;
 					uint32_t bestCount = 0;
 					for(const auto & best : bestMips){
-						const auto & possible = possibleArms.at(best);
-						uint32_t bestExtScore = 0;
-						uint32_t bestLigScore = 0;
-
-						for(const auto & ext : possible.first){
-							if(ext.score_ > bestExtScore){
-								bestExtScore = ext.score_;
-							}
-						}
-						for(const auto & lig : possible.second){
-							if(lig.score_ > bestLigScore){
-								bestLigScore = lig.score_;
-							}
-						}
+						auto scores = bestArmScores(possibleArms.at(best));
 						indeterminateMeta.addMeta("match_" + estd::to_string(bestCount)+ "_name",     best);
-						indeterminateMeta.addMeta("match_" + estd::to_string(bestCount)+ "_extScore", bestExtScore);
-						indeterminateMeta.addMeta("match_" + estd::to_string(bestCount)+ "_ligScore", bestLigScore);
+						indeterminateMeta.addMeta("match_" + estd::to_string(bestCount)+ "_extScore", scores.first);
+						indeterminateMeta.addMeta("match_" + estd::to_string(bestCount)+ "_ligScore", scores.second);
 						++bestCount;
 					}
-					//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 					seq.seqBase_.name_.append(indeterminateMeta.createMetaName() );
 					seq.mateSeqBase_.name_.append(indeterminateMeta.createMetaName() );
-					if(pars.writeOutFilteredReads){
-						mipOuts.add("indeterminate", seq);
-					}
+					sink.indeterminate(seq);
 				}else{
 					std::stringstream ss;
 					ss << __PRETTY_FUNCTION__ << std::endl;
@@ -511,17 +301,45 @@ void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqI
 					throw std::runtime_error{ss.str()};
 				}
 			}
+			if(nullptr != assigned){
+				sink.initialPair(assigned->name_, seq);
+				auto outcome = processAssignedPair(seq, *assigned, pProcessor,
+						ret.pairStitchingCounts_[assigned->name_], alignerObjForStitching, pars.qFilPars_);
+				if(outcome.stitchFailed_){
+					sink.failedStitch(assigned->name_, seq);
+				}else{
+					sink.stitched(assigned->name_, *outcome.stitched_, outcome.passed_);
+				}
+				ret.stats_.increaseCount(assigned->name_, outcome.eCase_);
+			}
 		}
-		//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 		if (verbose_) {
 			std::cout << std::endl;
 		}
 	}
+	return ret;
+}
 
-	//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
-	mipOuts.closeOutAll();
-	mipStitchedOuts.closeOutAll();
+void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqIOOptions> & sampleIOOpts,
+		const SetUpMaster & mipMaster,
+		aligner & alignerObjForFamilyDet,
+		aligner & alignerObjForStitching,
+		const mipIllumArmExtractionPars & pars){
 
+	njh::stopWatch watch;
+	SampleDirectoryMaster sampDirMaster(mipMaster.directoryMaster_, MipFamSamp("", pars.sampleName));
+	sampDirMaster.createExtractDirectory(pars.overWriteDirs);
+	alignerObjForStitching.numberOfAlingmentsDone_ = 0;
+	alignerObjForFamilyDet.resetAlnCache();
+	alignerObjForFamilyDet.processAlnInfoInputNoCheck(sampDirMaster.extractAlnCacheDir_.string(), verbose_);
+
+	VecStr allMipTargets = mipMaster.getAllMipTargets();
+	LegacyFileSink sink(sampleIOOpts, sampDirMaster, allMipTargets, pars);
+	auto results = extractStitchToSink(sampleIOOpts, *mipMaster.mips_, allMipTargets,
+			alignerObjForFamilyDet, alignerObjForStitching, pars, sink);
+	sink.close();
+	auto & allExtractStats = results.stats_;
+	auto & pairStitchingCounts = results.pairStitchingCounts_;
 
 	table extractionInfoTabByTarget = allExtractStats.outputContentsJustTargets(*mipMaster.mips_);
 	extractionInfoTabByTarget.outPutContents(

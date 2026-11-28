@@ -29,6 +29,8 @@
 #include "mipster/common.h"
 #include "mipster/parameters.h"
 #include "mipster/setUp.h"
+#include "mipster/info.h"
+#include <SeekDeep/objects/IlluminaUtils/PairedReadProcessor.hpp>
 
 namespace njhseq {
 
@@ -40,6 +42,57 @@ public:
 	MipExtractor(bool verbose);
 
 	bool verbose_ = false;
+
+	/**@brief What happened to a read pair assigned to a mip target
+	 *
+	 */
+	struct AssignedPairOutcome {
+		SinlgeMipExtractInfo::extractCase eCase_{SinlgeMipExtractInfo::extractCase::NONE};
+		PairedReadProcessor::ReadPairOverLapStatus status_{PairedReadProcessor::ReadPairOverLapStatus::NONE};
+		bool stitchFailed_ = false; //!< the stitch status isn't one allowed for the mip
+		bool armsNoLongerMatch_ = false; //!< stitched but the extension arm can no longer be found
+		bool passed_ = false; //!< passed all checks
+		std::shared_ptr<seqInfo> stitched_; //!< the stitched read (when stitching succeeded) with meta data on why it failed or its barcodes
+	};
+
+	/**@brief Where the reads go during extraction, so extraction can write files (legacy) or keep reads in memory
+	 *
+	 */
+	class StitchedReadSink {
+	public:
+		virtual ~StitchedReadSink() = default;
+		virtual void unmatched(const PairedRead & seq) = 0;
+		virtual void indeterminate(const PairedRead & seq) = 0;
+		virtual void initialPair(const std::string & mipName, const PairedRead & seq) = 0;
+		virtual void failedStitch(const std::string & mipName, const PairedRead & seq) = 0;
+		virtual void stitched(const std::string & mipName, const seqInfo & read, bool passed) = 0;
+	};
+
+	struct StitchExtractionResults {
+		explicit StitchExtractionResults(const std::string & sampleName) : stats_(sampleName) {}
+		MipExtractionStats stats_;
+		std::unordered_map<std::string, PairedReadProcessor::ProcessedResultsCounts> pairStitchingCounts_;
+		uint64_t totalPairs_ = 0;
+	};
+
+	/**@brief Assign each read pair of a sample to a mip target, stitch it and quality check it, sending every read to sink
+	 *
+	 * @param sampleIOOpts the sample's paired end input files
+	 * @param mips the mip arm info
+	 * @param allMipTargets the mip targets to look for
+	 * @param alignerObjForFamilyDet aligner used to pick between mips of the same family
+	 * @param alignerObjForStitching aligner used to stitch the pairs
+	 * @param pars extraction parameters
+	 * @param sink where the reads go
+	 * @return the extraction and stitching counts
+	 */
+	StitchExtractionResults extractStitchToSink(const std::vector<SeqIOOptions> & sampleIOOpts,
+			const MipCollection & mips,
+			const VecStr & allMipTargets,
+			aligner & alignerObjForFamilyDet,
+			aligner & alignerObjForStitching,
+			const mipIllumArmExtractionPars & pars,
+			StitchedReadSink & sink);
 
 	/**@brief
 	 *
