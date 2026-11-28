@@ -185,7 +185,9 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 					njh::StrToNumConverter::stoToNum<uint32_t>(
 							row[mipInfo.getColPos("min_capture_length")]));
 		}
-		if (hasOverlapStatusesCol) {
+		const auto overlapStatusesCell = hasOverlapStatusesCol ? njh::strToLowerRet(row[mipInfo.getColPos("pairOverlapStatusesAllowed")]) : std::string("");
+		//an empty or NA cell keeps the default (r1endsinr2)
+		if (hasOverlapStatusesCol && !overlapStatusesCell.empty() && "na" != overlapStatusesCell) {
 			auto overlapStatusesOriginal = tokenizeString(row[mipInfo.getColPos("pairOverlapStatusesAllowed")], ",");
 
 			auto overlapStatuses = overlapStatusesOriginal;
@@ -202,7 +204,8 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 				ss << "options are (not case sensitive): " << njh::conToStr(allowableOverlapStatuses, ",") << "\n";
 				throw std::runtime_error { ss.str() };
 			}
-
+			//the listed statuses replace the default
+			mips_[row[mipInfo.getColPos("mip_id")]].allowableStatuses.clear();
 			if(njh::in(std::string("perfectoverlap"), overlapStatuses)) {
 				mips_[row[mipInfo.getColPos("mip_id")]].allowableStatuses.emplace_back(PairedReadProcessor::ReadPairOverLapStatus::PERFECTOVERLAP);
 			}
