@@ -259,9 +259,7 @@ void mipsterAnalysisSetUp::setUpMipBarcodeCorrection(mipBarcodeCorrectionPars & 
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
 	setOption(pars.doNotDownSample_, "--doNotDownSample", "do Not Down Sample");
 	setOption(pars.downSampleAmount_, "--downSampleAmount", "downsample read Amount");
-	std::random_device rd;
-	pars.seed_ = rd();
-	setOption(pars.seed_, "--downSampleSeed", "down sample seed");
+	setOption(pars.seed_, "--downSampleSeed", "Seed for down sampling, the barcode families kept depend on this seed, the sample and the target so results are reproducible");
 
 	finishSetUp(std::cout);
 }
@@ -284,9 +282,7 @@ void mipsterAnalysisSetUp::setUpMipBarcodeCorrectionMultiple(mipBarcodeCorrectio
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
 	setOption(pars.doNotDownSample_, "--doNotDownSample", "do Not Down Sample");
 	setOption(pars.downSampleAmount_, "--downSampleAmount", "downsample read Amount");
-	std::random_device rd;
-	pars.seed_ = rd();
-	setOption(pars.seed_, "--downSampleSeed", "down sample seed");
+	setOption(pars.seed_, "--downSampleSeed", "Seed for down sampling, the barcode families kept depend on this seed, the sample and the target so results are reproducible");
 
 
 	finishSetUp(std::cout);

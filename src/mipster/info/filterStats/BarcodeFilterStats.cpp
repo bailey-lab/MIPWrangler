@@ -39,7 +39,7 @@ uint32_t BarcodeFilterStats::BarcodeFilterStat::totalFilter() const {
 
 std::string BarcodeFilterStats::BarcodeFilterStat::printInfoHeader(const std::string & delim){
 	return njh::conToStr(
-			toVecStr("sample", "mipTarget", "mipFamily", "initialReadCnt", "finalReadCnt",
+			toVecStr("sample", "mipTarget", "mipFamily", "initialReadCnt", "downSampledOutReadCnt", "finalReadCnt",
 					"uniqueBarCnt", "avgBarCov", "medianBarCov", "totalReadCntFilter",
 					"ligationBarFilterCnt", "barFilterCnt"), delim);
 }
@@ -48,7 +48,7 @@ void BarcodeFilterStats::BarcodeFilterStat::printInfo(std::ostream & out,
 		const std::string & sampName, const std::string & delim) const {
 	out
 			<< njh::conToStr(
-					toVecStr(sampName, mipTarget_, mipFamily_, initial_,
+					toVecStr(sampName, mipTarget_, mipFamily_, initial_, downSampledOut_,
 							getPercentageString(final_, initial_), barCoverage_.size(),
 							vectorMean(barCoverage_), vectorMedianCopy(barCoverage_),
 							getPercentageString(totalFilter(), initial_),

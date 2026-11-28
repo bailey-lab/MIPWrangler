@@ -40,7 +40,7 @@ namespace njhseq {
 
 //filtering on barcodes
 void filterOnMultipleLigBar(
-		const std::unordered_map<std::string,
+		const std::map<std::string,
 				std::vector<std::shared_ptr<MippedRead>>>& ligBarReads,
 				std::vector<std::vector<std::shared_ptr<MippedRead>>>& readsPerBarcode,
 				BarcodeFilterStats::BarcodeFilterStat& tarStat);

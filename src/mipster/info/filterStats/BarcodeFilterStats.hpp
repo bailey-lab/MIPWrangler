@@ -38,6 +38,7 @@ public:
 		std::string mipTarget_;
 		std::string mipFamily_;
 		uint32_t initial_ = 0;
+		uint32_t downSampledOut_ = 0; //!< reads in barcode families left out by down sampling
 		uint32_t final_ = 0;
 		std::vector<uint32_t> barCoverage_;
 		uint32_t ligBarFilter_ = 0;

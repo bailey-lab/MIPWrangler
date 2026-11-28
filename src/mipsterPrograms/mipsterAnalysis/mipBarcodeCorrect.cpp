@@ -27,6 +27,7 @@
 
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include <random>
 
 
 
@@ -37,6 +38,24 @@ namespace njhseq {
 
 
 
+
+/**@brief A seed for down sampling that only depends on the given seed, sample and target (std::hash differs between platforms, FNV-1a doesn't)
+ */
+uint64_t stableDownSampleSeed(uint64_t seed, const std::string & sample, const std::string & target){
+	uint64_t hash = 14695981039346656037ULL;
+	auto add = [&hash](const std::string & str){
+		for(const auto c : str){
+			hash ^= static_cast<uint8_t>(c);
+			hash *= 1099511628211ULL;
+		}
+		hash ^= 0xff;
+		hash *= 1099511628211ULL;
+	};
+	add(estd::to_string(seed));
+	add(sample);
+	add(target);
+	return hash;
+}
 
 void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 		const SetUpMaster & mipMaster, aligner & alignerObj,
@@ -99,26 +118,41 @@ void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 			//barcodeFile << "Barcode\treadCnt\tfilePos" << std::endl;
 			barcodeFile << "Barcode\treadCnt" << "\n";
 			BarcodeFilterStats::BarcodeFilterStat tarStat(mipName, mipSampName.mipFam_);
+			const auto & mip = mipMaster.mips_->mips_.at(mipName);
+			//first pass: count the reads in each extension barcode family
+			std::map<std::string, uint32_t> extBarReadCounts;
 			{
 				MippedRead seq;
-				//count how many reads
 				SeqInput reader(options);
 				reader.openIn();
 				while(reader.readNextRead(seq)){
 					++tarStat.initial_;
+					++extBarReadCounts[mip.determineExtBarcode(seq.seqBase_).extBar_];
+				}
+			}
+			//down sample by whole barcode families, so the families that are kept keep all their reads;
+			//families are taken in a random order (seeded by the seed, sample and target so it's reproducible)
+			//until at least downSampleAmount_ reads are kept
+			std::unordered_set<std::string> extBarsKept;
+			const bool downSampling = !pars.doNotDownSample_ && tarStat.initial_ > pars.downSampleAmount_;
+			if (downSampling) {
+				std::vector<std::pair<std::string, uint32_t>> fams(extBarReadCounts.begin(), extBarReadCounts.end());
+				std::mt19937_64 gen(stableDownSampleSeed(pars.seed_, pars.sampleName, mipName));
+				std::shuffle(fams.begin(), fams.end(), gen);
+				uint64_t kept = 0;
+				for (const auto & fam : fams) {
+					if (kept >= pars.downSampleAmount_) {
+						tarStat.downSampledOut_ += fam.second;
+					} else {
+						kept += fam.second;
+						extBarsKept.emplace(fam.first);
+					}
 				}
 			}
 
-			njh::randomGenerator rGen(pars.seed_);
-
-			double cutOff = static_cast<double>(pars.downSampleAmount_)/tarStat.initial_;
-			if(pars.doNotDownSample_){
-				cutOff = 1.01;
-			}
-
-			//key1 ext bar, key2 lig bar
-			std::unordered_map<std::string,
-					std::unordered_map<std::string,
+			//key1 ext bar, key2 lig bar, sorted so the barcodes are processed in the same order on every platform
+			std::map<std::string,
+					std::map<std::string,
 							std::vector<std::shared_ptr<MippedRead>>> >sameBarcodes;
 			uint32_t readCount = 0;
 			MippedRead seq;
@@ -133,11 +167,11 @@ void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 											<< " for " << mipName;
 						std::cout.flush();
 					}
-					if(rGen.unifRand() > cutOff){
+					//this will both determine the barcodes and trim off the barcodes and the arms
+					seq.barInfo_ = std::make_shared<BarcodeInfo>(mip.determineBarcodesTrim(seq.seqBase_));
+					if(downSampling && !njh::in(seq.barInfo_->extBar_, extBarsKept)){
 						continue;
 					}
-					//this will both determine the barcodes and trim off the barcodes and the arms
-					seq.barInfo_ = std::make_shared<BarcodeInfo>(mipMaster.mips_->mips_.at(mipName).determineBarcodesTrim(seq.seqBase_));
 					sameBarcodes[seq.barInfo_->extBar_][seq.barInfo_->ligBar_].push_back(std::make_shared<MippedRead>(seq));
 				}
 			}
@@ -232,6 +266,7 @@ void runBarCorForMipFamForSamp(const MipFamSamp &mipSampName,
 		logfile << "Number of Alignments Done: "
 				<< alignerObj.numberOfAlingmentsDone_ << "\n";
 		logfile << "Run Length: " << watch.totalTimeFormatted(6) << std::endl;
+		logfile << "Down sample amount: " << (pars.doNotDownSample_ ? std::string("no down sampling") : estd::to_string(pars.downSampleAmount_)) << ", seed: " << pars.seed_ << std::endl;
 	}
 }
 
@@ -316,6 +351,8 @@ int mipsterAnalysisRunner::mipBarcodeCorrectionMultiple(const njh::progutils::Cm
 	logInfo["date"] = getCurrentDate();
 	logInfo["workingDir"] = inputCommands.workingDir_;
 	logInfo["command"] = inputCommands.commandLine_;
+	logInfo["downSampleAmount"] = pars.doNotDownSample_ ? Json::Value("no down sampling") : njh::json::toJson(pars.downSampleAmount_);
+	logInfo["downSampleSeed"] = njh::json::toJson(pars.seed_);
 	if(setUp.pars_.debug_){
 		std::cout << "Making Barcode correction directories" << std::endl;
 	}
