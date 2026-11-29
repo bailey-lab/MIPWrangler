@@ -47,6 +47,24 @@ std::vector<seqInfo> seqsFromFastqText(const std::string & fastq, const SeqIOOpt
  */
 std::vector<std::shared_ptr<readObject>> readObjectsFromFastqText(const std::string & fastq, const SeqIOOptions & opts);
 
+/**@brief What contamination correction found for one sample and target
+ */
+struct MipContaminationCounts {
+	uint32_t umis_{0}; /**< barcodes (UMIs) of the sample and target*/
+	uint32_t reads_{0}; /**< reads of those barcodes*/
+	uint32_t sharedUmis_{0}; /**< barcodes also found in another sample for the same target*/
+	uint32_t sharedReads_{0};
+	uint32_t removedUmis_{0}; /**< shared barcodes removed*/
+	uint32_t removedReads_{0};
+
+	static VecStr header();
+	VecStr row() const;
+};
+
+/**@brief sample -> target -> counts, every sample and target with reads
+ */
+using MipContaminationTally = std::map<std::string, std::map<std::string, MipContaminationCounts>>;
+
 /**@brief Mark the barcode corrected reads of barcodes shared with other samples, what mipCorrectForContamWithSameBarcodes does for one family
  *
  * For each target, a barcode found in more than one sample is kept only in the sample with the most reads for it (or in none if
@@ -56,9 +74,9 @@ std::vector<std::shared_ptr<readObject>> readObjectsFromFastqText(const std::str
  * @param mipTargets the targets of the family
  * @param readsBySample each sample's barcode corrected reads of the family
  * @param readCutOff remove a shared barcode only from samples where it has this many reads or fewer
- * @return the number of barcodes marked for removal in each sample (samples with none left out)
+ * @return the barcodes and reads, shared and removed, of every sample and target
  */
-std::map<std::string, uint32_t> markContaminationBarcodes(const VecStr & mipTargets,
+MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
 		std::map<std::string, std::vector<std::shared_ptr<readObject>>> & readsBySample, uint32_t readCutOff);
 
 /**@brief The clusters of one sample for one mip family

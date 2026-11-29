@@ -231,6 +231,98 @@ Json::Value writeOverlapStatusReport(const bfs::path & targetStatsFnp, const Mip
 	return njh::json::toJson(flagCounts);
 }
 
+/**@brief Summaries of what contamination correction removed, from the concatenated batch contamination tables
+ *
+ * Writes contaminationSampleSummary.tsv (per sample) and contaminationTargetSummary.tsv (per target over samples).
+ *
+ * @return sample -> family -> (removed reads, removed umis), for the PMO; totals go in log
+ */
+std::map<std::string, std::map<std::string, std::array<uint64_t, 2>>> writeContaminationSummaries(const bfs::path & reportFnp,
+		const OutOptions & sampleOpts, const OutOptions & targetOpts, Json::Value & log) {
+	std::map<std::string, std::map<std::string, std::array<uint64_t, 2>>> removedByFam;
+	struct Totals {
+		uint64_t umis{0};
+		uint64_t reads{0};
+		uint64_t sharedUmis{0};
+		uint64_t sharedReads{0};
+		uint64_t removedUmis{0};
+		uint64_t removedReads{0};
+		uint32_t rows{0};
+		uint32_t rowsWithRemovals{0};
+		void add(const table & tab, const VecStr & row) {
+			auto get = [&](const std::string & col) { return toU32(row[tab.getColPos(col)]); };
+			umis += get("umis");
+			reads += get("reads");
+			sharedUmis += get("sharedUmis");
+			sharedReads += get("sharedReads");
+			removedUmis += get("removedUmis");
+			removedReads += get("removedReads");
+			++rows;
+			if (get("removedUmis") > 0) {
+				++rowsWithRemovals;
+			}
+		}
+		VecStr row() const {
+			auto frac = [](uint64_t part, uint64_t total) { return 0 == total ? 0.0 : static_cast<double>(part) / total; };
+			return toVecStr(umis, reads, sharedUmis, sharedReads, removedUmis, removedReads,
+					frac(removedUmis, umis), frac(removedReads, reads), rows, rowsWithRemovals);
+		}
+	};
+	std::map<std::string, Totals> bySample;
+	std::map<std::string, Totals> byTarget;
+	std::map<std::string, std::string> targetFamily;
+	Totals all;
+	if (!njh::files::isFileEmpty(reportFnp)) {
+		table report(reportFnp, "\t", true);
+		for (const auto & row : report) {
+			const auto & samp = row[report.getColPos("sample")];
+			const auto & fam = row[report.getColPos("mipFamily")];
+			const auto & tar = row[report.getColPos("mipTarget")];
+			bySample[samp].add(report, row);
+			byTarget[tar].add(report, row);
+			targetFamily[tar] = fam;
+			all.add(report, row);
+			auto & removed = removedByFam[samp][fam];
+			removed[0] += toU32(row[report.getColPos("removedReads")]);
+			removed[1] += toU32(row[report.getColPos("removedUmis")]);
+		}
+	}
+	const VecStr countCols { "umis", "reads", "sharedUmis", "sharedReads", "removedUmis", "removedReads", "fracUmisRemoved", "fracReadsRemoved" };
+	{
+		OutputStream out(sampleOpts);
+		out << "sample\t" << njh::conToStr(countCols, "\t") << "\ttargets\ttargetsWithRemovals\n";
+		for (const auto & samp : bySample) {
+			out << samp.first << "\t" << njh::conToStr(samp.second.row(), "\t") << "\n";
+		}
+	}
+	{
+		OutputStream out(targetOpts);
+		out << "mipFamily\tmipTarget\t" << njh::conToStr(countCols, "\t") << "\tsamples\tsamplesWithRemovals\n";
+		VecStr targets = getVectorOfMapKeys(byTarget);
+		MipNameSorter::sort(targets);
+		for (const auto & tar : targets) {
+			out << targetFamily.at(tar) << "\t" << tar << "\t" << njh::conToStr(byTarget.at(tar).row(), "\t") << "\n";
+		}
+	}
+	auto & logTotals = log["contamination"];
+	logTotals["umis"] = njh::json::toJson(all.umis);
+	logTotals["reads"] = njh::json::toJson(all.reads);
+	logTotals["sharedUmis"] = njh::json::toJson(all.sharedUmis);
+	logTotals["removedUmis"] = njh::json::toJson(all.removedUmis);
+	logTotals["removedReads"] = njh::json::toJson(all.removedReads);
+	logTotals["sampleTargets"] = all.rows;
+	logTotals["sampleTargetsWithRemovals"] = all.rowsWithRemovals;
+	uint32_t samplesWithRemovals = 0;
+	for (const auto & samp : bySample) {
+		if (samp.second.removedUmis > 0) {
+			++samplesWithRemovals;
+		}
+	}
+	logTotals["samples"] = njh::json::toJson(bySample.size());
+	logTotals["samplesWithRemovals"] = samplesWithRemovals;
+	return removedByFam;
+}
+
 }  // namespace
 
 int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & inputCommands) {
@@ -245,7 +337,8 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	bool noPmo = false;
 	mipsterAnalysisSetUp setUp(inputCommands);
 	setUp.description_ = "Merge the per sample stats of mipProcessSample and the tables of the mipPopulationClusteringBatch batches into final tables and a PMO; "
-			"writes allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz, overlapStatusReport.tsv and PMO.json.gz to --outDir";
+			"writes allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz, overlapStatusReport.tsv and PMO.json.gz to --outDir, "
+			"and with contamination correction contaminationReport.tsv.gz, contaminationSampleSummary.tsv and contaminationTargetSummary.tsv";
 	setUp.processVerbose();
 	setUp.processDebug();
 	setUp.setOption(batchDir, "--batchDir", "Directory with the <batch>.allInfo.tab.txt.gz and <batch>.sampleClusters.tab.txt.gz files of mipPopulationClusteringBatch", true);
@@ -278,6 +371,8 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	const auto sampleStatsOpts = outOpts("sampleStats.tsv.gz");
 	const auto pmoOpts = outOpts("PMO.json.gz");
 	const auto overlapReportOpts = outOpts("overlapStatusReport.tsv");
+	const auto contaminationFnps = filesEndingWith(batchDir, ".contamination.tsv.gz");
+	std::map<std::string, std::map<std::string, std::array<uint64_t, 2>>> contaminationRemoved;
 
 	Json::Value log;
 	log["command"] = inputCommands.commandLine_;
@@ -287,6 +382,13 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	log["sampleStatsRows"] = njh::json::toJson(concatenateTables(filesEndingWith(perSampleDir, ".sampleStats.tsv"), sampleStatsOpts));
 	MipCollection mips(mipArmsFnp, 6);
 	log["overlapStatusReport"] = writeOverlapStatusReport(targetStatsOpts.outName(), mips, overlapReportOpts, overlapReportMinPairs, expectedTargetsFnp);
+	//what contamination correction removed (batches only write it when it's on)
+	if (!contaminationFnps.empty()) {
+		const auto reportOpts = outOpts("contaminationReport.tsv.gz");
+		log["contaminationReportRows"] = njh::json::toJson(concatenateTables(contaminationFnps, reportOpts));
+		contaminationRemoved = writeContaminationSummaries(reportOpts.outName(), outOpts("contaminationSampleSummary.tsv"),
+				outOpts("contaminationTargetSummary.tsv"), log);
+	}
 	if (noPmo) {
 		return 0;
 	}
@@ -500,6 +602,16 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 				stageCount.reads_ = famCounts.end() == stageSearch ? 0 : stageSearch->second[0];
 				if ("barcode_consensus" == stage || "contamination_filtered" == stage) {
 					stageCount.extras_["umis"] = famCounts.end() == stageSearch ? 0 : stageSearch->second[1];
+				}
+				if ("contamination_filtered" == stage && !contaminationFnps.empty()) {
+					std::array<uint64_t, 2> removed { 0, 0 };
+					if (auto sampRemoved = contaminationRemoved.find(samp); contaminationRemoved.end() != sampRemoved) {
+						if (auto famRemoved = sampRemoved->second.find(fam); sampRemoved->second.end() != famRemoved) {
+							removed = famRemoved->second;
+						}
+					}
+					stageCount.extras_["excluded_shared_barcode_reads"] = removed[0];
+					stageCount.extras_["excluded_shared_barcode_umis"] = removed[1];
 				}
 				if ("pairs_not_arm_dimers" == stage) {
 					auto otherSearch = famCounts.find("arm_dimers_other_mip");

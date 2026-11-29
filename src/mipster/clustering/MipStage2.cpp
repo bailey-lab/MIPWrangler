@@ -191,7 +191,15 @@ std::vector<std::shared_ptr<readObject>> readObjectsFromFastqText(const std::str
 	return ret;
 }
 
-std::map<std::string, uint32_t> markContaminationBarcodes(const VecStr & mipTargets,
+VecStr MipContaminationCounts::header() {
+	return VecStr { "umis", "reads", "sharedUmis", "sharedReads", "removedUmis", "removedReads" };
+}
+
+VecStr MipContaminationCounts::row() const {
+	return toVecStr(umis_, reads_, sharedUmis_, sharedReads_, removedUmis_, removedReads_);
+}
+
+MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
 		std::map<std::string, std::vector<std::shared_ptr<readObject>>> & readsBySample, uint32_t readCutOff) {
 	//key1 = samp, key2 = mip target, val = barcodes to remove
 	std::unordered_map<std::string, std::unordered_map<std::string, VecStr>> barcodesToRemove;
@@ -249,11 +257,38 @@ std::map<std::string, uint32_t> markContaminationBarcodes(const VecStr & mipTarg
 			}
 		}
 	}
-	std::map<std::string, uint32_t> ret;
-	for (const auto & samps : barcodesToRemove) {
-		for (const auto & tar : samps.second) {
-			ret[samps.first] += tar.second.size();
+	MipContaminationTally ret;
+	for (const auto & tar : barCountsByTarget) {
+		std::unordered_map<std::string, uint32_t> samplesPerBarcode;
+		for (const auto & sampCount : tar.second) {
+			for (const auto & bars : sampCount.second.counts_) {
+				++samplesPerBarcode[bars.first];
+			}
 		}
+		for (const auto & sampCount : tar.second) {
+			auto & counts = ret[sampCount.first][tar.first];
+			std::set<std::string> removed;
+			if (auto sampRemove = barcodesToRemove.find(sampCount.first); barcodesToRemove.end() != sampRemove) {
+				if (auto tarRemove = sampRemove->second.find(tar.first); sampRemove->second.end() != tarRemove) {
+					removed.insert(tarRemove->second.begin(), tarRemove->second.end());
+				}
+			}
+			for (const auto & bars : sampCount.second.counts_) {
+				const auto barReads = static_cast<uint32_t>(bars.second);
+				++counts.umis_;
+				counts.reads_ += barReads;
+				if (samplesPerBarcode[bars.first] > 1) {
+					++counts.sharedUmis_;
+					counts.sharedReads_ += barReads;
+				}
+				if (njh::in(bars.first, removed)) {
+					++counts.removedUmis_;
+					counts.removedReads_ += barReads;
+				}
+			}
+		}
+	}
+	for (const auto & samps : barcodesToRemove) {
 		for (auto & read : readsBySample.at(samps.first)) {
 			read->processNameForMeta();
 			bool remove = false;

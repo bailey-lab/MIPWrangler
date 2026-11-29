@@ -126,7 +126,8 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	const auto allInfoOutFnp = njh::files::make_path(outDir, batchName + ".allInfo.tab.txt.gz");
 	const auto sampleClustersOutFnp = njh::files::make_path(outDir, batchName + ".sampleClusters.tab.txt.gz");
 	const auto logOutFnp = njh::files::make_path(outDir, batchName + ".log.json");
-	for (const auto & fnp : { allInfoOutFnp, sampleClustersOutFnp, logOutFnp }) {
+	const auto contaminationOutFnp = njh::files::make_path(outDir, batchName + ".contamination.tsv.gz");
+	for (const auto & fnp : { allInfoOutFnp, sampleClustersOutFnp, logOutFnp, contaminationOutFnp }) {
 		if (bfs::exists(fnp) && !overWrite) {
 			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", fnp, " already exists, use --overWrite to overwrite") };
 		}
@@ -232,6 +233,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		table sampTab_;
 		bool hasPopResults_{false};
 		std::map<std::string, std::string> sampleClustersRows_; /**< sample -> its rows for sampleClusters.tab.txt.gz*/
+		MipContaminationTally contamination_;
 		Json::Value log_;
 		std::string error_;
 	};
@@ -285,8 +287,17 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		work.result_->log_["samplesClusteredBefore"] = njh::json::toJson(clusteredBefore);
 		if (!noContamCorrection) {
 			njh::stopWatch stepWatch;
-			auto removed = markContaminationBarcodes(mips.getMipsForFamily(fam), readsBySample, contamPars.createForMip(fam).readCutOff);
-			work.result_->log_["contaminationBarcodesRemoved"] = njh::json::toJson(removed);
+			work.result_->contamination_ = markContaminationBarcodes(mips.getMipsForFamily(fam), readsBySample, contamPars.createForMip(fam).readCutOff);
+			uint32_t removedUmis = 0;
+			uint32_t removedReads = 0;
+			for (const auto & samp : work.result_->contamination_) {
+				for (const auto & tar : samp.second) {
+					removedUmis += tar.second.removedUmis_;
+					removedReads += tar.second.removedReads_;
+				}
+			}
+			work.result_->log_["contaminationRemovedUmis"] = removedUmis;
+			work.result_->log_["contaminationRemovedReads"] = removedReads;
 			work.result_->log_["contaminationSecs"] = stepWatch.totalTime();
 		}
 		for (const auto pos : iter::range(work.samples_.size())) {
@@ -504,6 +515,29 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 			OutputStream emptyOut{OutOptions(allInfoOutFnp)};
 		} else {
 			allInfo.outPutContents(TableIOOpts(InOptions(), "\t", OutOptions(allInfoOutFnp), "\t", true));
+		}
+		// what contamination correction removed, by sample and target
+		if (!noContamCorrection) {
+			OutOptions contamOpts(contaminationOutFnp);
+			contamOpts.overWriteFile_ = overWrite;
+			OutputStream contamOut(contamOpts);
+			VecStr header { "sample", "mipFamily", "mipTarget" };
+			addOtherVec(header, MipContaminationCounts::header());
+			contamOut << njh::conToStr(header, "\t") << "\n";
+			for (const auto & samp : samplesWithData) {
+				for (const auto & fam : names.mips_) {
+					const auto & tally = results.at(fam).contamination_;
+					auto sampSearch = tally.find(samp);
+					if (tally.end() == sampSearch) {
+						continue;
+					}
+					VecStr targets = getVectorOfMapKeys(sampSearch->second);
+					MipNameSorter::sort(targets);
+					for (const auto & tar : targets) {
+						contamOut << samp << "\t" << fam << "\t" << tar << "\t" << njh::conToStr(sampSearch->second.at(tar).row(), "\t") << "\n";
+					}
+				}
+			}
 		}
 		// every sample's clusters before the population level filtering (the per sample clustering info)
 		OutOptions clusOpts(sampleClustersOutFnp);
