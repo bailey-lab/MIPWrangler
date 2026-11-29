@@ -38,5 +38,20 @@ bool checkForFileDirExistence(const bfs::path & fnp, VecStr & warnings) {
 	return true;
 }
 
+
+bool removeIntermediateDir(const bfs::path & dirName){
+	if(!bfs::exists(dirName)){
+		return true;
+	}
+	auto res = njh::files::rmDirForceRetry(dirName);
+	if(!res.removed_){
+		std::stringstream ss;
+		ss << "Warning, couldn't remove intermediate directory " << dirName << " after " << res.attempts_ << " attempts: "
+				<< njh::conToStr(res.failures_, "; ") << "\n";
+		std::cerr << ss.str();
+	}
+	return res.removed_;
+}
+
 }  // namespace njhseq
 

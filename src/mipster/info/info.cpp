@@ -446,8 +446,8 @@ void genPopInfoWithBars::updateSampCnt(){
 	std::set<std::string> sampNames_;
 	for(const auto & i : infos_){
 		for(const auto & subI : i.infos_){
-		  VecStr toks = tokenizeString(subI.seqBase_.name_, ".");
-		  sampNames_.emplace(njh::replaceString(toks[0], "CHI_", ""));
+			//the cluster names hold the sample in their meta data, e.g. [barcodeCnt=6;mipFam=X;readCnt=10;samp=S1].0_R10_B6_f1
+			sampNames_.emplace(njh::replaceString(subI.seqBase_.getOwnSampName(), "CHI_", ""));
 		}
 	}
 
@@ -584,8 +584,7 @@ PopClusTabs printMipSampleCollapseInfo(
 			std::vector<std::string> currentSamples;
 			std::set<std::string> sampNames;
 			for(const auto & subI : i.infos_){
-			  VecStr toks = tokenizeString(subI.seqBase_.name_, ".");
-			  sampNames.emplace(njh::replaceString(toks[0], "CHI_", ""));
+				sampNames.emplace(njh::replaceString(subI.seqBase_.getOwnSampName(), "CHI_", ""));
 			}
 			currentSamples = std::vector<std::string>{sampNames.begin(), sampNames.end()};
 			auto groupPopInfos = sampCollapses.groupMetaData_->getGroupPopInfos(currentSamples);

@@ -33,6 +33,13 @@ namespace njhseq {
 
 bool checkForFileDirExistence(const bfs::path & fnp, VecStr & warnings);
 
+/**@brief Remove an intermediate directory, retrying for network file systems, and warn instead of throwing if it can't be removed
+ *
+ * @param dirName the directory to remove
+ * @return whether the directory was removed
+ */
+bool removeIntermediateDir(const bfs::path & dirName);
+
 
 
 

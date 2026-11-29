@@ -186,7 +186,7 @@ void mav::getOneMipOneSampsDataHandler(std::shared_ptr<restbed::Session> session
 				"p_readTotal", "p_barcodeTotal", "p_finalHaplotypeNumber", "h_popUID",
 				"h_sampleCnt", "h_sampleFrac", "h_medianBarcodeFrac",
 				"h_meanBarcodeFrac", "h_readFrac", "h_barcodeCnt", "h_barcodeFrac",
-				"h_inputNames", "h_seq", "h_qual" }, VecStr {
+				"h_seq", "h_qual" }, VecStr {
 							"p_sampleTotal", "p_totalInputClusters", "p_readTotal",
 							"p_barcodeTotal", "p_finalHaplotypeNumber" });
 		} else {
@@ -355,7 +355,7 @@ void mav::getOneMipOneSampsPopData(std::string mipName, std::string sampName) {
 				"p_readTotal", "p_barcodeTotal", "p_finalHaplotypeNumber", "h_popUID",
 				"h_sampleCnt", "h_sampleFrac", "h_medianBarcodeFrac",
 				"h_meanBarcodeFrac", "h_readFrac", "h_barcodeCnt", "h_barcodeFrac",
-				"h_inputNames", "h_seq", "h_qual" }, VecStr {
+				"h_seq", "h_qual" }, VecStr {
 							"p_sampleTotal", "p_totalInputClusters", "p_readTotal",
 							"p_barcodeTotal", "p_finalHaplotypeNumber" });
 		}else{

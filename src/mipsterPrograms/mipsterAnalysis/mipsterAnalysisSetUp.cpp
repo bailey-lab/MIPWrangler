@@ -87,7 +87,8 @@ void mipsterAnalysisSetUp::setUpExtractFromRawMultiple(extractFromRawParsMultipl
   setOption(pars.writeOutInitialExtractedPairs, "--writeOutInitialExtractedPairs", "Write Out Initial Extracted Pairs");
 
 
-	pars.fileOpenLimit_ = (pars.fileOpenLimit_ - pars.numThreads) /pars.numThreads;
+	//split the open file limit among the threads, leaving one per thread for the input, and never below 4 per thread
+	pars.fileOpenLimit_ = std::max<uint32_t>(4, (pars.fileOpenLimit_ > pars.numThreads ? pars.fileOpenLimit_ - pars.numThreads : 0) / pars.numThreads);
 	pars_.gap_ = "5,1";
 	pars_.gapRight_ = "0,0";
 	pars_.gapLeft_ = "0,0";
@@ -179,7 +180,8 @@ void mipsterAnalysisSetUp::setUpMipIllumArmExtractionMultiplePaired(
 	setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
 	setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
-	pars.fileOpenLimit_ = (pars.fileOpenLimit_ - pars.numThreads) /pars.numThreads;
+	//split the open file limit among the threads, leaving one per thread for the input, and never below 4 per thread
+	pars.fileOpenLimit_ = std::max<uint32_t>(4, (pars.fileOpenLimit_ > pars.numThreads ? pars.fileOpenLimit_ - pars.numThreads : 0) / pars.numThreads);
 	pars_.gap_ = "5,1";
 	pars_.gapRight_ = "0,0";
 	pars_.gapLeft_ = "0,0";
@@ -232,7 +234,8 @@ void mipsterAnalysisSetUp::setUpMipIllumArmExtractionMultiple(
 	setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
 	setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
-	pars.fileOpenLimit_ = (pars.fileOpenLimit_ - pars.numThreads) /pars.numThreads;
+	//split the open file limit among the threads, leaving one per thread for the input, and never below 4 per thread
+	pars.fileOpenLimit_ = std::max<uint32_t>(4, (pars.fileOpenLimit_ > pars.numThreads ? pars.fileOpenLimit_ - pars.numThreads : 0) / pars.numThreads);
 	pars_.gap_ = "5,1";
 	pars_.gapRight_ = "0,0";
 	pars_.gapLeft_ = "0,0";
@@ -256,9 +259,7 @@ void mipsterAnalysisSetUp::setUpMipBarcodeCorrection(mipBarcodeCorrectionPars & 
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
 	setOption(pars.doNotDownSample_, "--doNotDownSample", "do Not Down Sample");
 	setOption(pars.downSampleAmount_, "--downSampleAmount", "downsample read Amount");
-	std::random_device rd;
-	pars.seed_ = rd();
-	setOption(pars.seed_, "--downSampleSeed", "down sample seed");
+	setOption(pars.seed_, "--downSampleSeed", "Seed for down sampling, the barcode families kept depend on this seed, the sample and the target so results are reproducible");
 
 	finishSetUp(std::cout);
 }
@@ -281,9 +282,7 @@ void mipsterAnalysisSetUp::setUpMipBarcodeCorrectionMultiple(mipBarcodeCorrectio
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
 	setOption(pars.doNotDownSample_, "--doNotDownSample", "do Not Down Sample");
 	setOption(pars.downSampleAmount_, "--downSampleAmount", "downsample read Amount");
-	std::random_device rd;
-	pars.seed_ = rd();
-	setOption(pars.seed_, "--downSampleSeed", "down sample seed");
+	setOption(pars.seed_, "--downSampleSeed", "Seed for down sampling, the barcode families kept depend on this seed, the sample and the target so results are reproducible");
 
 
 	finishSetUp(std::cout);

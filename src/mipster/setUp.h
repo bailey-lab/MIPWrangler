@@ -31,4 +31,5 @@
 #include "mipster/setUp/MipAnalysisDirectoryMaster.hpp"
 #include "mipster/setUp/SampleDirectoryMaster.hpp"
 #include "mipster/setUp/SetUpMaster.hpp"
+#include "mipster/setUp/MipAnalysisScripts.hpp"
 
