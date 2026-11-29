@@ -668,6 +668,9 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 	setUp.setOption(pars.wiggleRoom, "--wiggleRoom",
 									"Amount of bases to allow the arms including barcode to be from the front of the read");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
+	setUp.setOption(pars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
+	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setUp.setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
 	setUp.setOption(pars.seqOutCacheLimit_, "--seqOutCacheLimit", "Seq Out Cache Limit when extracting");
@@ -868,6 +871,9 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 	setUp.setOption(pars.wiggleRoom, "--wiggleRoom",
 						"Amount of bases to allow the arms including barcode to be from the front of the read");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
+	setUp.setOption(pars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
+	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setUp.setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
 	setUp.setOption(pars.seqOutCacheLimit_, "--seqOutCacheLimit", "Seq Out Cache Limit when extracting");

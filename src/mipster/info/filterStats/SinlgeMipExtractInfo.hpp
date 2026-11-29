@@ -38,6 +38,7 @@ class SinlgeMipExtractInfo {
 	uint32_t failedLig_ = 0;
 	uint32_t containsNs_ = 0;
 	uint32_t badStitch_ = 0;
+	uint32_t armDimer_ = 0;
 public:
 	friend class MipExtractionStats;
 	enum class extractCase {
@@ -49,6 +50,7 @@ public:
 		QUALITYFAILED,
 		CONTAMINATION,
 		BADSTITCH,
+		ARMDIMER, //!< an extension arm joined (almost) directly to a ligation arm, no capture
 		NONE
 	};
 
@@ -65,6 +67,7 @@ public:
 	uint32_t failedLig() const { return failedLig_; }
 	uint32_t containsNs() const { return containsNs_; }
 	uint32_t badStitch() const { return badStitch_; }
+	uint32_t armDimer() const { return armDimer_; }
 };
 
 }

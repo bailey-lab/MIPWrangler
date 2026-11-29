@@ -231,7 +231,8 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
   echo "[$(date '+%F %T')] done: $2"
 }
 )";
-	run << "mkdir -p " << q(njh::files::make_path(masterDir, "logs", "processSample")) << " " << q(njh::files::make_path(masterDir, "logs", "popClusteringBatches")) << "\n";
+	run << "mkdir -p " << q(njh::files::make_path(masterDir, "logs", "processSample")) << " " << q(njh::files::make_path(masterDir, "logs", "popClusteringBatches"))
+			<< " " << q(perSampleDir) << " " << q(batchesDir) << "\n";
 	run << "set +e\n";
 	run << pars.program << " runMultipleCommands --cmdFile \"${SCRIPTS}/processSampleCmds.txt\" --numThreads ${NUMTHREADS} --raw --logDir " << q(njh::files::make_path(masterDir, "logs", "processSample")) << "\n";
 	run << "checkStep $? \"mipProcessSample\"\n";

@@ -65,6 +65,8 @@ public:
 		virtual void indeterminate(const PairedRead & seq) = 0;
 		virtual void initialPair(const std::string & mipName, const PairedRead & seq) = 0;
 		virtual void failedStitch(const std::string & mipName, const PairedRead & seq) = 0;
+		//! an arm dimer, by default handled like a pair that failed stitching
+		virtual void armDimer(const std::string & mipName, const PairedRead & seq) { failedStitch(mipName, seq); }
 		virtual void stitched(const std::string & mipName, const seqInfo & read, bool passed) = 0;
 	};
 
@@ -73,6 +75,8 @@ public:
 		MipExtractionStats stats_;
 		std::unordered_map<std::string, PairedReadProcessor::ProcessedResultsCounts> pairStitchingCounts_;
 		uint64_t totalPairs_ = 0;
+		//! arm dimers, mip target (by extension arm) -> mip whose ligation arm follows it -> pairs
+		std::map<std::string, std::map<std::string, uint32_t>> armDimers_;
 	};
 
 	/**@brief Assign each read pair of a sample to a mip target, stitch it and quality check it, sending every read to sink

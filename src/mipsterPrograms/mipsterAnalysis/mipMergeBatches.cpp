@@ -107,7 +107,7 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	setUp.setOption(overWrite, "--overWrite", "Overwrite the output files if they exist");
 	setUp.finishSetUp(std::cout);
 
-	njh::files::makeDirP(njh::files::MkdirPar(outDir));
+	ensureDirectory(outDir);
 	auto outOpts = [&](const std::string & name) {
 		OutOptions opts(njh::files::make_path(outDir, name));
 		opts.overWriteFile_ = overWrite;
@@ -295,11 +295,18 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	std::map<std::string, std::map<std::string, std::map<std::string, std::array<uint64_t, 2>>>> stageCounts;
 	{
 		table targetStats(targetStatsOpts.outName(), "\t", true);
+		//per sample tables from before the arm dimer check have no dimer columns
+		const bool hasDimers = targetStats.containsColumn("armDimer") && targetStats.containsColumn("mismatchedArmDimer");
 		for (const auto & row : targetStats) {
 			auto & fam = stageCounts[row[targetStats.getColPos("sample")]][row[targetStats.getColPos("mipFamily")]];
 			const auto assigned = toU32(row[targetStats.getColPos("pairsAssigned")]);
+			const auto sameMipDimers = hasDimers ? toU32(row[targetStats.getColPos("armDimer")]) : 0;
+			const auto otherMipDimers = hasDimers ? toU32(row[targetStats.getColPos("mismatchedArmDimer")]) : 0;
 			fam["pairs_assigned_to_target"][0] += assigned;
-			fam["pairs_stitched"][0] += assigned - toU32(row[targetStats.getColPos("badStitch")]);
+			fam["pairs_not_arm_dimers"][0] += assigned - sameMipDimers - otherMipDimers;
+			fam["pairs_not_arm_dimers"][1] += sameMipDimers;
+			fam["arm_dimers_other_mip"][0] += otherMipDimers;
+			fam["pairs_stitched"][0] += assigned - sameMipDimers - otherMipDimers - toU32(row[targetStats.getColPos("badStitch")]);
 			fam["reads_passed_qc"][0] += toU32(row[targetStats.getColPos("passedQC")]);
 			fam["barcode_consensus"][0] += toU32(row[targetStats.getColPos("bc_consensusReads")]);
 			fam["barcode_consensus"][1] += toU32(row[targetStats.getColPos("bc_consensusUmis")]);
@@ -314,7 +321,7 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 		}
 	}
 	ReadCountsByStage readCounts;
-	const VecStr stageOrder { "pairs_assigned_to_target", "pairs_stitched", "reads_passed_qc", "barcode_consensus", "contamination_filtered" };
+	const VecStr stageOrder { "pairs_assigned_to_target", "pairs_not_arm_dimers", "pairs_stitched", "reads_passed_qc", "barcode_consensus", "contamination_filtered" };
 	for (const auto & samp : samples) {
 		ReadCountsByStageForLibrarySample libCounts;
 		libCounts.library_sample_id_ = libIds.at(samp);
@@ -335,6 +342,11 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 				stageCount.reads_ = famCounts.end() == stageSearch ? 0 : stageSearch->second[0];
 				if ("barcode_consensus" == stage || "contamination_filtered" == stage) {
 					stageCount.extras_["umis"] = famCounts.end() == stageSearch ? 0 : stageSearch->second[1];
+				}
+				if ("pairs_not_arm_dimers" == stage) {
+					auto otherSearch = famCounts.find("arm_dimers_other_mip");
+					stageCount.extras_["excluded_arm_dimers"] = famCounts.end() == stageSearch ? 0 : stageSearch->second[1];
+					stageCount.extras_["excluded_arm_dimers_other_mip"] = famCounts.end() == otherSearch ? 0 : otherSearch->second[0];
 				}
 				tarCounts.stages_.emplace_back(stageCount);
 			}

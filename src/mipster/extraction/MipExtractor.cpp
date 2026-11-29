@@ -25,6 +25,7 @@
 //
 
 #include "MipExtractor.hpp"
+#include "ArmDimerDetector.hpp"
 #include "mipster/info.h"
 #include "mipster/mipUtils/MipNameSorter.hpp"
 
@@ -195,6 +196,10 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 	for (const auto & mip : allMipTargets) {
 		ret.pairStitchingCounts_[mip] = PairedReadProcessor::ProcessedResultsCounts{};
 	}
+	std::unique_ptr<ArmDimerDetector> dimerDetector;
+	if (!pars.noArmDimerCheck) {
+		dimerDetector = std::make_unique<ArmDimerDetector>(mips, allMipTargets, pars.armDimerMaxInsert, pars.armDimerAllowableErrors);
+	}
 	std::vector<const Mip *> targetMips;
 	targetMips.reserve(allMipTargets.size());
 	for (const auto & mKey : allMipTargets) {
@@ -311,6 +316,20 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 			}
 			if(nullptr != assigned){
 				sink.initialPair(assigned->name_, seq);
+				if (dimerDetector) {
+					const auto dimer = dimerDetector->detect(seq, *assigned);
+					if (dimer.isDimer()) {
+						MetaDataInName dimerMeta;
+						dimerMeta.addMeta("armDimer", dimer.ligationArmMip_);
+						dimerMeta.addMeta("armDimerInsert", dimer.insert_);
+						seq.seqBase_.name_.append(dimerMeta.createMetaName());
+						seq.mateSeqBase_.name_.append(dimerMeta.createMetaName());
+						++ret.armDimers_[assigned->name_][dimer.ligationArmMip_];
+						ret.stats_.increaseCount(assigned->name_, SinlgeMipExtractInfo::extractCase::ARMDIMER);
+						sink.armDimer(assigned->name_, seq);
+						continue;
+					}
+				}
 				auto outcome = processAssignedPair(seq, *assigned, pProcessor,
 						ret.pairStitchingCounts_[assigned->name_], alignerObjForStitching, pars.qFilPars_);
 				if(outcome.stitchFailed_){
@@ -396,6 +415,15 @@ void MipExtractor::extractFilterSampleForMipsPairedStitch(const std::vector<SeqI
 	//std::cout << __PRETTY_FUNCTION__ << " " << __LINE__ << std::endl;
 	stitchInfoByTarget.outPutContents(
 			TableIOOpts(OutOptions(sampDirMaster.extractDir_.string() + "stitchInfoByTarget.txt", ".txt"), "\t", stitchInfoByTarget.hasHeader_));
+
+	table armDimers(VecStr{"Sample", "mipTarget", "ligationArmMip", "pairs"});
+	for (const auto & dimers : results.armDimers_) {
+		for (const auto & ligArm : dimers.second) {
+			armDimers.addRow(pars.sampleName, dimers.first, ligArm.first, ligArm.second);
+		}
+	}
+	armDimers.outPutContents(
+			TableIOOpts(OutOptions(sampDirMaster.extractDir_.string() + "armDimersByTarget.txt", ".txt"), "\t", armDimers.hasHeader_));
 
 	std::ofstream sampLog;
 	openTextFile(sampLog, sampDirMaster.extractDir_.string() + "log.txt", ".txt", false, true);

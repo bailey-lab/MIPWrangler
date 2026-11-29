@@ -121,7 +121,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	if (samples.empty()) {
 		throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, no samples found in ", perSampleDir) };
 	}
-	njh::files::makeDirP(njh::files::MkdirPar(outDir));
+	ensureDirectory(outDir);
 	const auto allInfoOutFnp = njh::files::make_path(outDir, batchName + ".allInfo.tab.txt.gz");
 	const auto sampleClustersOutFnp = njh::files::make_path(outDir, batchName + ".sampleClusters.tab.txt.gz");
 	const auto logOutFnp = njh::files::make_path(outDir, batchName + ".log.json");

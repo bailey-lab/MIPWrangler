@@ -135,6 +135,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(exPars.allowableErrors, "--allowableErrors", "Number of Errors To Allow in Arm");
 	setUp.setOption(exPars.wiggleRoom, "--wiggleRoom", "Amount of bases the arms can be shifted from their expected position");
 	setUp.setOption(exPars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, can be set for each mip individually in the mip table");
+	setUp.setOption(exPars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(exPars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
+	setUp.setOption(exPars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
 	setUp.setOption(exPars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");
 	setUp.setOption(exPars.processPairPars_.r2Trim_, "--r2Trim", "Number of Bases to trim off at the end of the r2 read");
 	//barcode correction options, the same as mipBarcodeCorrectionMultiple
@@ -179,7 +182,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	}
 
 	// outputs
-	njh::files::makeDirP(njh::files::MkdirPar(outDir));
+	ensureDirectory(outDir);
 	const auto barCorFnp = njh::files::make_path(outDir, sample + ".barcodeCorrected.fastq.gz");
 	const auto targetStatsFnp = njh::files::make_path(outDir, sample + ".targetStats.tsv");
 	const auto sampleStatsFnp = njh::files::make_path(outDir, sample + ".sampleStats.tsv");
@@ -259,7 +262,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		targetStatsOpts.overWriteFile_ = overWrite;
 		OutputStream out(targetStatsOpts);
 		out << njh::conToStr(VecStr { "sample", "mipFamily", "mipTarget",
-				"pairsAssigned", "stitch_r1EndsInR2", "stitch_r1BeginsInR2", "stitch_perfectOverlap", "stitch_r1AllInR2", "stitch_r2AllInR1", "stitch_overlapFail",
+				"pairsAssigned", "armDimer", "mismatchedArmDimer", "mismatchedArmDimerLigationArms", "stitch_r1EndsInR2", "stitch_r1BeginsInR2", "stitch_perfectOverlap", "stitch_r1AllInR2", "stitch_r2AllInR1", "stitch_overlapFail",
 				"badStitch", "failedLigationArm", "failedMinLen", "failedQuality", "containsNs", "passedQC",
 				"bc_initialReads", "bc_downSampledOutReads", "bc_ligBarFilteredReads", "bc_barFilteredReads", "bc_consensusReads", "bc_consensusUmis" }, "\t") << "\n";
 		for (const auto & mipName : allMipTargets) {
@@ -270,8 +273,23 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 			}
 			auto bar = barStats.find(mipName);
 			const bool hasBar = barStats.end() != bar;
+			uint32_t sameMipDimers = 0;
+			uint32_t otherMipDimers = 0;
+			VecStr otherMipDimerArms;
+			if (auto dimers = exResults.armDimers_.find(mipName); exResults.armDimers_.end() != dimers) {
+				for (const auto & ligArm : dimers->second) {
+					if (ligArm.first == mipName) {
+						sameMipDimers += ligArm.second;
+					} else {
+						otherMipDimers += ligArm.second;
+						otherMipDimerArms.emplace_back(njh::pasteAsStr(ligArm.first, ":", ligArm.second));
+					}
+				}
+			}
 			out << njh::conToStr(toVecStr(sample, mips.mips_.at(mipName).familyName_, mipName,
-					stitch.total, stitch.r1EndsInR2Combined, stitch.r1BeginsInR2Combined, stitch.perfectOverlapCombined,
+					stitch.total + sameMipDimers + otherMipDimers, sameMipDimers, otherMipDimers,
+					otherMipDimerArms.empty() ? std::string("NA") : njh::conToStr(otherMipDimerArms, ","),
+					stitch.r1EndsInR2Combined, stitch.r1BeginsInR2Combined, stitch.perfectOverlapCombined,
 					stitch.r1AllInR2Combined, stitch.r2AllInR1Combined, stitch.overlapFail,
 					nullptr == ex ? 0 : ex->badStitch(), nullptr == ex ? 0 : ex->failedLig(), nullptr == ex ? 0 : ex->failedMinLen(),
 					nullptr == ex ? 0 : ex->failedQual(), nullptr == ex ? 0 : ex->containsNs(), nullptr == ex ? 0 : ex->good(),
@@ -285,6 +303,14 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	uint64_t totalPassed = 0;
 	uint64_t totalConsensusReads = 0;
 	uint64_t totalUmis = 0;
+	uint64_t totalArmDimers = 0;
+	uint64_t totalMismatchedArmDimers = 0;
+	for (const auto & dimers : exResults.armDimers_) {
+		for (const auto & ligArm : dimers.second) {
+			(ligArm.first == dimers.first ? totalArmDimers : totalMismatchedArmDimers) += ligArm.second;
+		}
+	}
+	totalAssigned += totalArmDimers + totalMismatchedArmDimers;
 	for (const auto & mipName : allMipTargets) {
 		totalAssigned += exResults.pairStitchingCounts_.at(mipName).total;
 		if (const auto * ex = exResults.stats_.getStatFor(mipName)) {
@@ -299,9 +325,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		OutOptions sampleStatsOpts(sampleStatsFnp);
 		sampleStatsOpts.overWriteFile_ = overWrite;
 		OutputStream out(sampleStatsOpts);
-		out << "sample\ttotalPairs\tunmatched\tindeterminate\tpairsAssigned\tpassedQC\tbc_consensusReads\tbc_consensusUmis\tdownSampleAmount\tdownSampleSeed" << "\n";
+		out << "sample\ttotalPairs\tunmatched\tindeterminate\tpairsAssigned\tarmDimers\tmismatchedArmDimers\tpassedQC\tbc_consensusReads\tbc_consensusUmis\tdownSampleAmount\tdownSampleSeed" << "\n";
 		out << njh::conToStr(toVecStr(sample, exResults.totalPairs_, exResults.stats_.totalUnmatched(),
-				exResults.stats_.indeterminate(), totalAssigned, totalPassed, totalConsensusReads, totalUmis,
+				exResults.stats_.indeterminate(), totalAssigned, totalArmDimers, totalMismatchedArmDimers, totalPassed, totalConsensusReads, totalUmis,
 				barPars.doNotDownSample_ ? std::string("none") : estd::to_string(barPars.downSampleAmount_), barPars.seed_), "\t") << "\n";
 	}
 	{
@@ -313,6 +339,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		log["inputFiles"] = njh::json::toJson(inputFiles);
 		log["warnings"] = njh::json::toJson(warnings);
 		log["downSampleSeed"] = njh::json::toJson(barPars.seed_);
+		log["armDimerCheck"] = !exPars.noArmDimerCheck;
+		log["armDimerMaxInsert"] = njh::json::toJson(exPars.armDimerMaxInsert);
+		log["armDimerAllowableErrors"] = njh::json::toJson(exPars.armDimerAllowableErrors);
 		log["extractionSecs"] = extractionTime;
 		log["barcodeCorrectionSecs"] = barcodeTime;
 		log["totalSecs"] = watch.totalTime();
