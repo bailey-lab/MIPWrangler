@@ -5,8 +5,9 @@
  *  reads (from mipProcessSample), correct for contamination with shared barcodes, cluster each sample
  *  and cluster the population, keeping only the final tables.
  *
- *  This first version runs the legacy per-step commands on a temporary analysis directory for the
- *  batch so results match the legacy pipeline exactly, then removes the directory.
+ *  Each family is done in memory with the code the legacy commands use (mipster/clustering/MipStage2.hpp),
+ *  so results match the legacy pipeline; only population clustering writes a few files, in a directory per
+ *  family that's removed once the family is done.
  */
 
 // MIPWrangler - A library for analyzing sequence data from molecular inversion probe analysis
@@ -29,6 +30,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "MipStepArgs.hpp"
 #include <njhcpp/IO/BlockGzip.hpp>
 
 namespace njhseq {
@@ -36,21 +38,19 @@ namespace njhseq {
 namespace {
 
 const std::string barCorSuffix = ".barcodeCorrected.fastq.gz";
+const std::string sampleClustersSuffix = ".sampleClusters.fastq.gz";
 
-/**@brief the sample names of the <sample>.barcodeCorrected.fastq.gz files in a directory
+/**@brief the sample names of the <sample>.barcodeCorrected.fastq.gz and <sample>.sampleClusters.fastq.gz files in a directory
  */
 VecStr samplesInPerSampleDir(const bfs::path & perSampleDir) {
-	VecStr ret;
-	for (const auto & f : njh::files::listAllFiles(perSampleDir, false, { std::regex { ".*" + njh::replaceString(barCorSuffix, ".", "\\.") + "$" } })) {
-		auto name = f.first.filename().string();
-		ret.emplace_back(name.substr(0, name.size() - barCorSuffix.size()));
+	std::set<std::string> ret;
+	for (const auto & suffix : { barCorSuffix, sampleClustersSuffix }) {
+		for (const auto & f : njh::files::listAllFiles(perSampleDir, false, { std::regex { ".*" + njh::replaceString(suffix, ".", "\\.") + "$" } })) {
+			auto name = f.first.filename().string();
+			ret.emplace(name.substr(0, name.size() - suffix.size()));
+		}
 	}
-	njh::sort(ret);
-	return ret;
-}
-
-std::string quoteArg(const std::string & arg) {
-	return "'" + njh::replaceString(arg, "'", "'\\''") + "'";
+	return VecStr(ret.begin(), ret.end());
 }
 
 }  // namespace
@@ -76,20 +76,20 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 			"writes <batchName>.allInfo.tab.txt.gz, <batchName>.sampleClusters.tab.txt.gz and <batchName>.log.json to --outDir";
 	setUp.processVerbose();
 	setUp.processDebug();
-	setUp.setOption(perSampleDir, "--perSampleDir", "Directory with the <sample>.barcodeCorrected.fastq.gz files of mipProcessSample", true);
+	setUp.setOption(perSampleDir, "--perSampleDir", "Directory with the <sample>.barcodeCorrected.fastq.gz (or with --clusterSamples, <sample>.sampleClusters.fastq.gz) files of mipProcessSample", true);
 	setUp.setOption(mipArmsFnp, "--mipArmsFilename", "Name of the mip arms file, several can be given separated by commas (combined panels)", true);
 	setUp.setOption(outDir, "--outDir", "Directory to write the batch's files to (created if needed)", true);
 	setUp.setOption(batchName, "--batchName", "Name of the batch, used to name the output files");
 	setUp.setOption(familiesArg, "--families", "Mip families to cluster, comma separated or a file with one per line, default is all families in the arms file");
 	setUp.setOption(samplesArg, "--samples", "Samples to include, comma separated or a file with one per line, default is all samples in --perSampleDir");
-	setUp.setOption(workDir, "--workDir", "Temporary analysis directory, default <outDir>/<batchName>_work");
+	setUp.setOption(workDir, "--workDir", "Temporary directory for population clustering (a few files per family, removed once the family is done), default <outDir>/<batchName>_work");
 	setUp.setOption(samplesMeta, "--samplesMeta", "A file with meta data for samples");
 	setUp.setOption(numThreads, "--numThreads", "Number of threads to use");
 	setUp.setOption(noContamCorrection, "--noContamCorrection", "Don't remove barcodes that are shared with other samples");
 	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments for mipCorrectForContamWithSameBarcodesMultiple");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments for mipClusteringMultiple");
 	setUp.setOption(popClusteringArgs, "--popClusteringArgs", "Extra arguments for mipPopulationClusteringMultiple");
-	setUp.setOption(keepWorkDir, "--keepWorkDir", "Keep the temporary analysis directory");
+	setUp.setOption(keepWorkDir, "--keepWorkDir", "Keep each family's population clustering directory in --workDir");
 	setUp.setOption(overWrite, "--overWrite", "Overwrite the batch's output files and work directory if they exist");
 	setUp.finishSetUp(std::cout);
 
@@ -131,6 +131,26 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", fnp, " already exists, use --overWrite to overwrite") };
 		}
 	}
+	// the legacy steps' parameters
+	const std::string program = setUp.commands_.masterProgramRaw_;
+	mipCorrectForContamWithSameBarcodesParsMultiple contamPars;
+	{
+		StepArgs args(program, "mipCorrectForContamWithSameBarcodesMultiple", outDir, mipArmsFnp, contamCorrectionArgs);
+		auto cmd = args.cmdArgs();
+		mipsterAnalysisSetUp stepSetUp(cmd);
+		stepSetUp.setUpMipCorrectForContamWithSameBarcodesMultiple(contamPars);
+	}
+	mipClusteringParsMultiple clusPars;
+	auto clusArgs = std::make_unique<StepArgs>(program, "mipClusteringMultiple", outDir, mipArmsFnp, clusteringArgs);
+	auto clusCmd = clusArgs->cmdArgs();
+	mipsterAnalysisSetUp clusSetUp(clusCmd);
+	clusSetUp.setUpMipClusteringMultiple(clusPars);
+	mipPopulationClusteringParsMultiple popPars;
+	auto popArgs = std::make_unique<StepArgs>(program, "mipPopulationClusteringMultiple", outDir, mipArmsFnp, popClusteringArgs);
+	auto popCmd = popArgs->cmdArgs();
+	mipsterAnalysisSetUp popSetUp(popCmd);
+	popSetUp.setUpMipPopulationClusteringMultiple(popPars);
+	popPars.sampleMetaFnp = samplesMeta.empty() ? bfs::path("") : njh::files::normalize(samplesMeta);
 	if (workDir.empty()) {
 		workDir = njh::files::make_path(outDir, batchName + "_work");
 	}
@@ -147,10 +167,21 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	// which sample has reads for which family
 	std::set<std::string> familiesSet(families.begin(), families.end());
 	std::map<std::string, std::shared_ptr<njh::BlockGzipIndex>> sampleBlocks;
+	//samples whose files have their clusters (mipProcessSample --clusterSamples) rather than their barcode corrected reads
+	std::set<std::string> clusteredSamples;
 	std::set<std::string> familiesWithData;
 	VecStr samplesWithData;
 	for (const auto & samp : samples) {
 		auto fnp = njh::files::make_path(perSampleDir, samp + barCorSuffix);
+		const auto clustersFnp = njh::files::make_path(perSampleDir, samp + sampleClustersSuffix);
+		if (!bfs::exists(fnp) && bfs::exists(clustersFnp)) {
+			if (!noContamCorrection) {
+				throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", samp, " only has its clusters (", clustersFnp,
+						"), contamination correction needs its barcode corrected reads; rerun mipProcessSample without --clusterSamples or use --noContamCorrection") };
+			}
+			fnp = clustersFnp;
+			clusteredSamples.emplace(samp);
+		}
 		if (!bfs::exists(fnp)) {
 			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", fnp, " doesn't exist") };
 		}
@@ -175,6 +206,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	log["families"] = njh::json::toJson(families);
 	log["familiesWithData"] = njh::json::toJson(familiesWithData);
 	log["samplesWithData"] = njh::json::toJson(samplesWithData);
+	log["samplesClusteredBefore"] = njh::json::toJson(clusteredSamples);
 	if (familiesWithData.empty()) {
 		//nothing to do, write empty outputs so the batch can still be merged
 		for (const auto & fnp : { allInfoOutFnp, sampleClustersOutFnp }) {
@@ -190,119 +222,288 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		return 0;
 	}
 
-	// set up the temporary legacy analysis directory
-	VecStr batchFams(familiesWithData.begin(), familiesWithData.end());
-	MipNameSorter::sort(batchFams);
-	{
-		njh::files::makeDirP(njh::files::MkdirPar(workDir.parent_path()));
-		const auto namesFnp = njh::files::make_path(outDir, batchName + "_allMipsSamplesNames.tab.txt");
-		{
-			OutOptions namesOpts(namesFnp);
-			namesOpts.overWriteFile_ = true;
-			OutputStream namesOut(namesOpts);
-			MipsSamplesNames(batchFams, samplesWithData).write(namesOut);
-		}
-		SetUpMaster mipMaster(workDir);
-		mipMaster.setMipArmFnp(mipArmsFnp);
-		mipMaster.setMipsSampsNamesFnp(namesFnp);
-		mipMaster.loadMipsSampsInfo(6);
-		mipMaster.createDirStructSkeleton();
-		MipCollection::writeCombinedArmsTable(mipArmsFnp, OutOptions(njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt")));
-		bfs::copy_file(namesFnp, njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "allMipsSamplesNames.tab.txt"));
-		bfs::remove(namesFnp);
-		if (!samplesMeta.empty()) {
-			bfs::copy_file(samplesMeta, njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "samplesMeta.tab.txt"));
-		}
-		mipMaster.createTopSampleDirs();
-		mipMaster.makeBarcodeCorDirs(false);
-		mipMaster.makeClusteringDirs(false);
-		mipMaster.createPopClusMipDirs(numThreads);
-		// write each sample's barcode corrected reads and barcode tables the way mipBarcodeCorrectionMultiple does
-		for (const auto & samp : samplesWithData) {
-			const auto & index = sampleBlocks.at(samp);
-			for (const auto & fam : batchFams) {
-				if (!index->has(fam)) {
-					continue;
-				}
-				auto famFastq = index->readBlock(fam);
-				auto famDir = njh::files::make_path(mipMaster.directoryMaster_.masterDir_, samp, samp + "_mipBarcodeCorrection", fam);
-				njh::files::makeDirP(njh::files::MkdirPar(famDir));
-				{
-					OutputStream hapOut(OutOptions(mipMaster.pathMipSampBarCorHap(MipFamSamp(fam, samp))));
-					hapOut << famFastq;
-				}
-				std::map<std::string, std::stringstream> barcodeTabs;
-				std::stringstream famIn(famFastq);
-				std::string line;
-				uint64_t lineNum = 0;
-				while (std::getline(famIn, line)) {
-					if (0 == lineNum % 4) {
-						MetaDataInName meta(line.substr(1));
-						auto & tab = barcodeTabs[meta.getMeta("mipTar")];
-						if (0 == tab.tellp()) {
-							tab << "Barcode\treadCnt" << "\n";
-						}
-						tab << meta.getMeta("bar") << "\t" << meta.getMeta("readCnt") << "\n";
-					}
-					++lineNum;
-				}
-				for (const auto & tab : barcodeTabs) {
-					OutputStream barOut(OutOptions(mipMaster.pathMipSampBarCorBars(MipFamSamp(fam, samp), tab.first)));
-					barOut << tab.second.str();
-				}
-			}
-		}
-	}
+	// the families and samples in the order the legacy names file has them
+	const MipsSamplesNames names(VecStr(familiesWithData.begin(), familiesWithData.end()), samplesWithData);
+	njh::files::makeDirP(njh::files::MkdirPar(workDir));
+	const SeqIOOptions barCorReadOpts = SeqIOOptions::genFastqInGz("");
+	const SeqIOOptions clusteredReadOpts = SeqIOOptions::genFastqInGz("", true);
 
-	// run the legacy steps
-	const std::string program = setUp.commands_.masterProgramRaw_;
-	auto runStep = [&](const std::string & name, const std::string & subCommand, const std::string & extraArgs) {
-		std::stringstream cmd;
-		cmd << quoteArg(program) << " " << subCommand << " --masterDir " << quoteArg(workDir.string())
-				<< " --numThreads " << numThreads << " --logFile " << name;
-		if (!extraArgs.empty()) {
-			cmd << " " << extraArgs;
+	struct FamilyResult {
+		table sampTab_;
+		bool hasPopResults_{false};
+		std::map<std::string, std::string> sampleClustersRows_; /**< sample -> its rows for sampleClusters.tab.txt.gz*/
+		Json::Value log_;
+		std::string error_;
+	};
+	std::map<std::string, FamilyResult> results;
+	for (const auto & fam : names.mips_) {
+		results[fam];
+	}
+	aligner clusAlignerBase(800, clusSetUp.pars_.gapInfo_, clusSetUp.pars_.scoring_,
+			KmerMaps(clusSetUp.pars_.colOpts_.kmerOpts_.kLength_), clusSetUp.pars_.qScorePars_,
+			clusSetUp.pars_.colOpts_.alignOpts_.countEndGaps_,
+			clusSetUp.pars_.colOpts_.iTOpts_.weighHomopolyer_);
+	const collapser clusCollapser(clusSetUp.pars_.colOpts_);
+
+	// a family's work, open from when its reads are loaded until it's population clustered
+	struct FamilyWork {
+		std::string fam_;
+		FamilyResult * result_{nullptr};
+		njh::stopWatch watch_;
+		VecStr samples_; /**< samples with data for the family, in the order of the names file*/
+		std::vector<std::vector<std::shared_ptr<readObject>>> reads_; /**< barcode corrected reads to cluster, by sample*/
+		std::vector<std::vector<seqInfo>> clusters_; /**< each sample's clusters*/
+		std::vector<uint8_t> hasClusters_; /**< not vector<bool>, threads set different samples at once*/
+		uint32_t remaining_{0}; /**< samples still to cluster*/
+		double clusteringSecs_{0};
+		uint64_t clusteringAlignments_{0};
+		std::string error_;
+	};
+	auto prepareFamily = [&](FamilyWork & work) {
+		const auto & fam = work.fam_;
+		// barcode corrected reads of every sample with reads for the family, or its clusters if mipProcessSample clustered it
+		std::map<std::string, std::vector<std::shared_ptr<readObject>>> readsBySample;
+		uint32_t clusteredBefore = 0;
+		for (const auto & samp : names.samples_) {
+			const auto & index = sampleBlocks.at(samp);
+			if (!index->has(fam)) {
+				continue;
+			}
+			work.samples_.emplace_back(samp);
+			work.reads_.emplace_back();
+			work.clusters_.emplace_back();
+			work.hasClusters_.emplace_back(0);
+			if (njh::in(samp, clusteredSamples)) {
+				work.clusters_.back() = seqsFromFastqText(index->readBlock(fam), clusteredReadOpts);
+				work.hasClusters_.back() = 1;
+				++clusteredBefore;
+			} else {
+				readsBySample.emplace(samp, readObjectsFromFastqText(index->readBlock(fam), barCorReadOpts));
+			}
 		}
-		njh::stopWatch stepWatch;
-		auto res = njh::sys::run(VecStr { cmd.str() });
-		log["steps"][name]["command"] = cmd.str();
-		log["steps"][name]["secs"] = stepWatch.totalTime();
-		log["steps"][name]["success"] = res.success_;
-		if (!res.success_) {
-			log["steps"][name]["stdErr"] = res.stdErr_;
-			{
-				OutOptions logOpts(logOutFnp);
-				logOpts.overWriteFile_ = true;
-				OutputStream logOut(logOpts);
-				logOut << log << std::endl;
+		work.result_->log_["samples"] = njh::json::toJson(work.samples_.size());
+		work.result_->log_["samplesClusteredBefore"] = njh::json::toJson(clusteredBefore);
+		if (!noContamCorrection) {
+			njh::stopWatch stepWatch;
+			auto removed = markContaminationBarcodes(mips.getMipsForFamily(fam), readsBySample, contamPars.createForMip(fam).readCutOff);
+			work.result_->log_["contaminationBarcodesRemoved"] = njh::json::toJson(removed);
+			work.result_->log_["contaminationSecs"] = stepWatch.totalTime();
+		}
+		for (const auto pos : iter::range(work.samples_.size())) {
+			if (auto reads = readsBySample.find(work.samples_[pos]); readsBySample.end() != reads) {
+				work.reads_[pos] = std::move(reads->second);
+				++work.remaining_;
 			}
-			//a failed batch's work directory has a directory per sample and family, so it's only kept when asked for
-			std::string workDirNote = njh::pasteAsStr(", work directory kept at ", workDir);
-			if (!keepWorkDir) {
-				removeIntermediateDir(workDir);
-				workDirNote = ", rerun with --keepWorkDir to keep its work directory";
-			}
-			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", name, " failed for batch ", batchName,
-					workDirNote, ", log in ", logOutFnp, ":\n", res.stdErr_) };
 		}
 	};
-	if (!noContamCorrection) {
-		runStep("contamination", "mipCorrectForContamWithSameBarcodesMultiple", contamCorrectionArgs);
-	}
-	runStep("clustering", "mipClusteringMultiple", clusteringArgs);
-	runStep("populationClustering", "mipPopulationClusteringMultiple", popClusteringArgs);
-
-	// keep the final tables
+	//returns the clustering time
+	auto clusterSample = [&](FamilyWork & work, uint32_t pos, aligner & clusAligner) {
+		njh::stopWatch stepWatch;
+		MipSampleClusters clustered;
+		if (clusterMipSampleReads(work.reads_[pos], MipFamSamp(work.fam_, work.samples_[pos]), clusPars, clusSetUp.pars_,
+				clusAligner, clusCollapser, "", clustered)) {
+			//read back the way population clustering reads <mipFam>_clustered.fastq.gz
+			work.clusters_[pos] = seqsFromFastqText(clustered.fastqText(), clusteredReadOpts);
+			work.hasClusters_[pos] = 1;
+		}
+		std::vector<std::shared_ptr<readObject>>().swap(work.reads_[pos]);
+		return std::make_pair(stepWatch.totalTime(), clustered.alignmentsDone_);
+	};
+	auto finishFamily = [&](FamilyWork & work) {
+		auto & result = *work.result_;
+		const auto & fam = work.fam_;
+		result.log_["clusteringSecs"] = work.clusteringSecs_;
+		result.log_["clusteringAlignments"] = njh::json::toJson(work.clusteringAlignments_);
+		if (!work.error_.empty()) {
+			result.error_ = work.error_;
+			return;
+		}
+		std::vector<MipSampleClustersInput> sampleInputs;
+		for (const auto pos : iter::range(work.samples_.size())) {
+			if (!work.hasClusters_[pos]) {
+				continue;
+			}
+			const auto & samp = work.samples_[pos];
+			std::stringstream rows;
+			writeMipSampleClustersInfo(work.clusters_[pos], rows, false, samp + "\t" + fam + "\t");
+			result.sampleClustersRows_[samp] = rows.str();
+			sampleInputs.emplace_back(MipSampleClustersInput { samp, std::move(work.clusters_[pos]) });
+		}
+		std::vector<std::vector<seqInfo>>().swap(work.clusters_);
+		if (sampleInputs.empty()) {
+			result.log_["totalSecs"] = work.watch_.totalTime();
+			return;
+		}
+		// population clustering, in a directory of its own
+		njh::stopWatch stepWatch;
+		auto famPars = popPars.createForMip(fam);
+		auto mipFamilyDir = njh::files::make_path(workDir, fam);
+		njh::files::makeDir(njh::files::MkdirPar(mipFamilyDir, true));
+		VecStr foundSamples;
+		for (const auto & samp : sampleInputs) {
+			foundSamples.emplace_back(samp.sample_);
+		}
+		aligner popAligner(maxClusterLength(sampleInputs), gapScoringParameters(popSetUp.pars_.gapInfo_), popSetUp.pars_.scoring_, KmerMaps(),
+				popSetUp.pars_.qScorePars_,
+				popSetUp.pars_.colOpts_.alignOpts_.countEndGaps_,
+				popSetUp.pars_.colOpts_.iTOpts_.weighHomopolyer_);
+		{
+			collapse::SampleCollapseCollection sampColl(clusteredReadOpts, outDir, mipFamilyDir,
+					PopNamesInfo(fam, foundSamples, VecStr { }), famPars.clusteringCutOffs);
+			sampColl.storeSampleStatesInMemory_ = true;
+			if (!famPars.sampleMetaFnp.empty()) {
+				sampColl.addGroupMetaData(famPars.sampleMetaFnp);
+			}
+			auto tabs = popClusterMipFamily(sampleInputs, famPars, popSetUp.pars_, popAligner, sampColl);
+			result.hasPopResults_ = nullptr != sampColl.popCollapse_;
+			result.sampTab_ = std::move(tabs.sampTab_);
+		}
+		result.log_["populationClusteringSecs"] = stepWatch.totalTime();
+		result.log_["populationClusteringAlignments"] = njh::json::toJson(popAligner.numberOfAlingmentsDone_);
+		if (!keepWorkDir) {
+			auto res = njh::files::rmDirForceRetry(mipFamilyDir);
+			if (!res.removed_) {
+				std::cerr << "Warning, couldn't remove " << mipFamilyDir << ": " << njh::conToStr(res.failures_, "; ") << std::endl;
+			}
+		}
+		result.log_["totalSecs"] = work.watch_.totalTime();
+	};
 	{
-		auto workAllInfo = njh::files::make_path(workDir, "populationClustering", "allInfo.tab.txt.gz");
+		// samples are clustered in parallel across the open families (at most one per thread, each holds its reads in memory),
+		// and a family is population clustered by whichever thread clusters its last sample
+		const uint32_t nThreads = std::max<uint32_t>(1, numThreads);
+		std::mutex schedMut;
+		std::condition_variable schedCv;
+		std::deque<std::pair<std::shared_ptr<FamilyWork>, uint32_t>> sampleQueue;
+		size_t nextFam = 0;
+		uint32_t openFams = 0;
+		auto runFinish = [&](FamilyWork & work) {
+			try {
+				finishFamily(work);
+			} catch (std::exception & e) {
+				work.result_->error_ = e.what();
+			}
+		};
+		auto worker = [&]() {
+			aligner clusAligner = clusAlignerBase;
+			std::unique_lock<std::mutex> lock(schedMut);
+			while (true) {
+				if (!sampleQueue.empty()) {
+					auto task = sampleQueue.front();
+					sampleQueue.pop_front();
+					lock.unlock();
+					auto & work = *task.first;
+					std::pair<double, uint64_t> res { 0, 0 };
+					std::string error;
+					try {
+						res = clusterSample(work, task.second, clusAligner);
+					} catch (std::exception & e) {
+						error = njh::pasteAsStr("clustering ", work.samples_[task.second], ": ", e.what());
+					}
+					lock.lock();
+					work.clusteringSecs_ += res.first;
+					work.clusteringAlignments_ += res.second;
+					if (!error.empty() && work.error_.empty()) {
+						work.error_ = error;
+					}
+					if (0 == --work.remaining_) {
+						lock.unlock();
+						runFinish(work);
+						lock.lock();
+						--openFams;
+						schedCv.notify_all();
+					}
+					continue;
+				}
+				if (nextFam < names.mips_.size() && openFams < nThreads) {
+					auto work = std::make_shared<FamilyWork>();
+					work->fam_ = names.mips_[nextFam];
+					work->result_ = &results.at(work->fam_);
+					++nextFam;
+					++openFams;
+					lock.unlock();
+					try {
+						prepareFamily(*work);
+					} catch (std::exception & e) {
+						work->error_ = e.what();
+						work->remaining_ = 0;
+					}
+					if (0 == work->remaining_) {
+						runFinish(*work);
+						lock.lock();
+						--openFams;
+					} else {
+						lock.lock();
+						for (const auto pos : iter::range(work->samples_.size())) {
+							if (!work->hasClusters_[pos]) {
+								sampleQueue.emplace_back(work, pos);
+							}
+						}
+					}
+					schedCv.notify_all();
+					continue;
+				}
+				if (nextFam >= names.mips_.size() && 0 == openFams) {
+					schedCv.notify_all();
+					break;
+				}
+				schedCv.wait(lock);
+			}
+		};
+		std::vector<std::thread> threads;
+		for (uint32_t t = 0; t < nThreads; ++t) {
+			threads.emplace_back(worker);
+		}
+		for (auto & t : threads) {
+			t.join();
+		}
+	}
+	VecStr failedFams;
+	for (const auto & result : results) {
+		log["perFamily"][result.first] = result.second.log_;
+		if (!result.second.error_.empty()) {
+			log["perFamily"][result.first]["error"] = result.second.error_;
+			failedFams.emplace_back(result.first);
+		}
+	}
+	if (!failedFams.empty()) {
+		log["totalSecs"] = watch.totalTime();
+		{
+			OutOptions logOpts(logOutFnp);
+			logOpts.overWriteFile_ = true;
+			OutputStream logOut(logOpts);
+			logOut << log << std::endl;
+		}
+		std::stringstream errors;
+		for (const auto & fam : failedFams) {
+			errors << fam << ": " << results.at(fam).error_ << "\n";
+		}
+		throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", failedFams.size(), " families failed in batch ", batchName,
+				", log in ", logOutFnp, ":\n", errors.str()) };
+	}
+
+	// the final tables, families in the order of the names file
+	{
+		table allInfo;
+		for (const auto & fam : names.mips_) {
+			auto & result = results.at(fam);
+			if (!result.hasPopResults_) {
+				continue;
+			}
+			if (allInfo.content_.empty()) {
+				allInfo = result.sampTab_;
+			} else {
+				allInfo.rbind(result.sampTab_, true);
+			}
+		}
 		if (bfs::exists(allInfoOutFnp)) {
 			bfs::remove(allInfoOutFnp);
 		}
-		if (bfs::exists(workAllInfo)) {
-			bfs::copy_file(workAllInfo, allInfoOutFnp);
-		} else {
+		if (allInfo.content_.empty() && allInfo.columnNames_.empty()) {
 			//no haplotypes passed for any family of the batch
 			OutputStream emptyOut{OutOptions(allInfoOutFnp)};
+		} else {
+			allInfo.outPutContents(TableIOOpts(InOptions(), "\t", OutOptions(allInfoOutFnp), "\t", true));
 		}
 		// every sample's clusters before the population level filtering (the per sample clustering info)
 		OutOptions clusOpts(sampleClustersOutFnp);
@@ -310,20 +511,11 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		OutputStream clusOut(clusOpts);
 		clusOut << "s_Sample\tp_name\tclusterName\tbarcodes\tbarcodeFraction\treads\treadsFraction" << "\n";
 		for (const auto & samp : samplesWithData) {
-			auto infoFnp = njh::files::make_path(workDir, samp, samp + "_mipClustering", "allInfo.tab.txt");
-			if (!bfs::exists(infoFnp) || njh::files::isFileEmpty(infoFnp)) {
-				continue;
-			}
-			table info(infoFnp, "\t", true);
-			for (const auto & row : info) {
-				MetaDataInName meta(row[info.getColPos("clusterName")]);
-				clusOut << samp << "\t" << meta.getMeta("mipFam") << "\t" << njh::conToStr(row, "\t") << "\n";
-			}
-		}
-		for (const auto & stepLog : { "contamination", "clustering", "populationClustering" }) {
-			auto stepLogFnp = njh::files::make_path(workDir, "logs", std::string(stepLog) + ".json");
-			if (bfs::exists(stepLogFnp)) {
-				log["stepLogs"][stepLog] = njh::json::parseFile(stepLogFnp.string());
+			for (const auto & fam : names.mips_) {
+				const auto & rows = results.at(fam).sampleClustersRows_;
+				if (auto search = rows.find(samp); rows.end() != search) {
+					clusOut << search->second;
+				}
 			}
 		}
 	}

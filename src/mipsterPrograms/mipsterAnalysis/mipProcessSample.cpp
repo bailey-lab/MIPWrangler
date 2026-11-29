@@ -25,6 +25,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "MipStepArgs.hpp"
 #include <njhcpp/IO/BlockGzip.hpp>
 
 namespace njhseq {
@@ -102,12 +103,15 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	int32_t stitchMismatchScore = -2;
 	uint32_t stitchGapOpen = 10;
 	uint32_t stitchGapExtend = 1;
+	bool clusterSamples = false;
+	std::string clusteringArgs;
 	mipIllumArmExtractionPars exPars;
 	mipBarcodeCorrectionPars barPars;
 	mipsterAnalysisSetUp setUp(inputCommands);
 	setUp.description_ = "Extract, stitch, quality filter and barcode correct the reads of one sample for all mip targets, keeping reads in memory; "
 			"writes <sample>.barcodeCorrected.fastq.gz (one block per mip family, indexed by <sample>.barcodeCorrected.fastq.gz.idx), "
-			"<sample>.targetStats.tsv, <sample>.sampleStats.tsv and <sample>.log.json to --outDir";
+			"<sample>.targetStats.tsv, <sample>.sampleStats.tsv and <sample>.log.json to --outDir; "
+			"with --clusterSamples it also clusters each family and writes <sample>.sampleClusters.fastq.gz instead of the barcode corrected reads";
 	setUp.processVerbose();
 	setUp.processDebug();
 	setUp.setOption(sample, "--sample", "Sample name", true);
@@ -147,6 +151,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(barPars.doNotDownSample_, "--doNotDownSample", "Don't down sample targets with many reads");
 	setUp.setOption(barPars.downSampleAmount_, "--downSampleAmount", "Down sample targets with more reads than this, by whole barcode families");
 	setUp.setOption(barPars.seed_, "--downSampleSeed", "Seed for down sampling, the barcode families kept depend on this seed, the sample and the target");
+	setUp.setOption(clusterSamples, "--clusterSamples", "Also cluster each mip family of the sample and write <sample>.sampleClusters.fastq.gz (one block per family) instead of the barcode corrected reads, "
+			"so population clustering batches only population cluster; only for runs without contamination correction, which needs every sample's barcodes");
+	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments for the clustering with --clusterSamples, the same as for mipClusteringMultiple");
 	setUp.pars_.gap_ = "5,1";
 	setUp.pars_.gapRight_ = "0,0";
 	setUp.pars_.gapLeft_ = "0,0";
@@ -184,7 +191,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 
 	// outputs
 	ensureDirectory(outDir);
-	const auto barCorFnp = njh::files::make_path(outDir, sample + ".barcodeCorrected.fastq.gz");
+	const auto barCorFnp = njh::files::make_path(outDir, sample + (clusterSamples ? ".sampleClusters.fastq.gz" : ".barcodeCorrected.fastq.gz"));
 	const auto targetStatsFnp = njh::files::make_path(outDir, sample + ".targetStats.tsv");
 	const auto sampleStatsFnp = njh::files::make_path(outDir, sample + ".sampleStats.tsv");
 	const auto logFnp = njh::files::make_path(outDir, sample + ".log.json");
@@ -220,6 +227,25 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 			setUp.pars_.colOpts_.alignOpts_.countEndGaps_,
 			setUp.pars_.colOpts_.iTOpts_.weighHomopolyer_);
 	std::unordered_map<std::string, BarcodeFilterStats::BarcodeFilterStat> barStats;
+	// sample clustering, set up exactly as mipClusteringMultiple sets it up
+	mipClusteringParsMultiple clusPars;
+	std::unique_ptr<StepArgs> clusArgs;
+	std::unique_ptr<njh::progutils::CmdArgs> clusCmd;
+	std::unique_ptr<mipsterAnalysisSetUp> clusSetUp;
+	std::unique_ptr<aligner> clusAligner;
+	if (clusterSamples) {
+		clusArgs = std::make_unique<StepArgs>(setUp.commands_.masterProgramRaw_, "mipClusteringMultiple", outDir, exPars.mipArmsFileName, clusteringArgs);
+		clusCmd = std::make_unique<njh::progutils::CmdArgs>(clusArgs->cmdArgs());
+		clusSetUp = std::make_unique<mipsterAnalysisSetUp>(*clusCmd);
+		clusSetUp->setUpMipClusteringMultiple(clusPars);
+		clusAligner = std::make_unique<aligner>(800, clusSetUp->pars_.gapInfo_, clusSetUp->pars_.scoring_,
+				KmerMaps(clusSetUp->pars_.colOpts_.kmerOpts_.kLength_), clusSetUp->pars_.qScorePars_,
+				clusSetUp->pars_.colOpts_.alignOpts_.countEndGaps_,
+				clusSetUp->pars_.colOpts_.iTOpts_.weighHomopolyer_);
+	}
+	double clusteringTime = 0;
+	uint64_t clusteringAlignments = 0;
+	uint32_t familiesClustered = 0;
 	njh::stopWatch barcodeWatch;
 	{
 		njh::BlockGzipOutputStream barCorOut(barCorFnp, overWrite);
@@ -249,13 +275,23 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 				//free the reads as soon as they're used
 				std::vector<seqInfo>().swap(reads);
 			}
-			if (any) {
+			if (any && clusterSamples) {
+				njh::stopWatch clusWatch;
+				MipSampleClusters clustered;
+				if (clusterMipSampleReads(readObjectsFromFastqText(famFastq.str(), SeqIOOptions::genFastqInGz("")), MipFamSamp(fam, sample),
+						clusPars, clusSetUp->pars_, *clusAligner, collapser(clusSetUp->pars_.colOpts_), "", clustered)) {
+					barCorOut.writeBlock(fam, clustered.fastqText());
+					clusteringAlignments += clustered.alignmentsDone_;
+					++familiesClustered;
+				}
+				clusteringTime += clusWatch.totalTime();
+			} else if (any) {
 				barCorOut.writeBlock(fam, famFastq.str());
 			}
 		}
 		barCorOut.closeBlocks();
 	}
-	const auto barcodeTime = barcodeWatch.totalTime();
+	const auto barcodeTime = barcodeWatch.totalTime() - clusteringTime;
 
 	// per target stats
 	{
@@ -345,6 +381,12 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		log["armDimerAllowableErrors"] = njh::json::toJson(exPars.armDimerAllowableErrors);
 		log["extractionSecs"] = extractionTime;
 		log["barcodeCorrectionSecs"] = barcodeTime;
+		log["clusterSamples"] = clusterSamples;
+		if (clusterSamples) {
+			log["clusteringSecs"] = clusteringTime;
+			log["familiesClustered"] = familiesClustered;
+			log["alignmentsForClustering"] = njh::json::toJson(clusteringAlignments);
+		}
 		log["totalSecs"] = watch.totalTime();
 		log["alignmentsForFamilyDetermination"] = njh::json::toJson(alignerObjForFamilyDet.numberOfAlingmentsDone_);
 		log["alignmentsForStitching"] = njh::json::toJson(alignerObjForStitching.numberOfAlingmentsDone_);

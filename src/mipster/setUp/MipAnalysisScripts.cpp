@@ -172,8 +172,15 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 					<< " --outDir " << q(perSampleDir)
 					<< " --allowableErrors " << pars.allowableErrors
 					<< " --wiggleRoom " << pars.wiggleRoom
-					<< " --minCaptureLength " << pars.minCaptureLength
-					<< (pars.processSampleArgs.empty() ? std::string("") : " " + pars.processSampleArgs)
+					<< " --minCaptureLength " << pars.minCaptureLength;
+			//without contamination correction (the one step that needs every sample) each sample is clustered here
+			if (pars.noContamCorrection) {
+				out << " --clusterSamples";
+				if (!pars.clusteringArgs.empty()) {
+					out << " --clusteringArgs '" << njh::replaceString(pars.clusteringArgs, "'", "'\\''") << "'";
+				}
+			}
+			out << (pars.processSampleArgs.empty() ? std::string("") : " " + pars.processSampleArgs)
 					<< "\n";
 		}
 	}
@@ -201,7 +208,7 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 				out << " --noContamCorrection";
 			}
 			if (!pars.samplesMeta.empty()) {
-				out << " --samplesMeta " << q(pars.samplesMeta);
+				out << " --samplesMeta " << q(njh::files::normalize(pars.samplesMeta));
 			}
 			auto quoted = [](const std::string & args) { return "'" + njh::replaceString(args, "'", "'\\''") + "'"; };
 			if (!pars.contamCorrectionArgs.empty()) {
@@ -241,10 +248,10 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 	run << pars.program << " mipMergeBatches --batchDir " << q(batchesDir) << " --perSampleDir " << q(perSampleDir)
 			<< " --mipArmsFilename " << q(njh::files::make_path(resources, "mip_arm_id.tab.txt")) << " --outDir " << q(finalDir);
 	if (!pars.samplesMeta.empty()) {
-		run << " --samplesMeta " << q(pars.samplesMeta);
+		run << " --samplesMeta " << q(njh::files::normalize(pars.samplesMeta));
 	}
 	if (!pars.expectedTargets.empty()) {
-		run << " --expectedTargets " << q(pars.expectedTargets);
+		run << " --expectedTargets " << q(njh::files::normalize(pars.expectedTargets));
 	}
 	run << " --overWrite\n";
 	run << "checkStep $? \"mipMergeBatches\"\n";
