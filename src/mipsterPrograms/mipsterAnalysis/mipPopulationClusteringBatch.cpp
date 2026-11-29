@@ -270,12 +270,20 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		log["steps"][name]["success"] = res.success_;
 		if (!res.success_) {
 			log["steps"][name]["stdErr"] = res.stdErr_;
-			OutOptions logOpts(logOutFnp);
-			logOpts.overWriteFile_ = true;
-			OutputStream logOut(logOpts);
-			logOut << log << std::endl;
+			{
+				OutOptions logOpts(logOutFnp);
+				logOpts.overWriteFile_ = true;
+				OutputStream logOut(logOpts);
+				logOut << log << std::endl;
+			}
+			//a failed batch's work directory has a directory per sample and family, so it's only kept when asked for
+			std::string workDirNote = njh::pasteAsStr(", work directory kept at ", workDir);
+			if (!keepWorkDir) {
+				removeIntermediateDir(workDir);
+				workDirNote = ", rerun with --keepWorkDir to keep its work directory";
+			}
 			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", name, " failed for batch ", batchName,
-					", work directory kept at ", workDir, ":\n", res.stdErr_) };
+					workDirNote, ", log in ", logOutFnp, ":\n", res.stdErr_) };
 		}
 	};
 	if (!noContamCorrection) {
