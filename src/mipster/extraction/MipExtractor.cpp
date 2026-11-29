@@ -387,7 +387,12 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 			if(nullptr != assigned){
 				sink.initialPair(assigned->name_, seq);
 				if (dimerDetector) {
-					const auto dimer = dimerDetector->detect(seq, *assigned);
+					//the extension arm position found when assigning the pair, when there is one for this mip
+					size_t extArmPos = std::numeric_limits<size_t>::max();
+					if (auto found = possibleExtArms.find(assigned->name_); possibleExtArms.end() != found && !found->second.empty()) {
+						extArmPos = found->second.front().pos_;
+					}
+					const auto dimer = dimerDetector->detect(seq, *assigned, extArmPos);
 					if (dimer.isDimer()) {
 						MetaDataInName dimerMeta;
 						dimerMeta.addMeta("armDimer", dimer.ligationArmMip_);

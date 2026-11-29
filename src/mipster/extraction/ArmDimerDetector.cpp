@@ -71,6 +71,19 @@ bool ArmDimerDetector::ligArmAt(const Mip & mip, const std::string & seq, size_t
 	return score + errorsFor(mip) >= motObj.size();
 }
 
+bool ArmDimerDetector::plainArmAt(const std::string & arm, const std::string & seq, size_t start, uint32_t maxMismatches) {
+	if (start + arm.size() > seq.size()) {
+		return false;
+	}
+	uint32_t mismatches = 0;
+	for (size_t pos = 0; pos < arm.size(); ++pos) {
+		if (seq[start + pos] != arm[pos] && ++mismatches > maxMismatches) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool ArmDimerDetector::mateEndsInLigArm(const Mip & mip, const PairedRead & seq) {
 	return !mip.getPossibleLigArmPos(seq.mateSeqBase_).empty();
 }
@@ -93,16 +106,24 @@ bool ArmDimerDetector::mateIsDimer(const Mip & extMip, const Mip & ligMip, const
 	return false;
 }
 
-ArmDimerDetector::Result ArmDimerDetector::detect(const PairedRead & seq, const Mip & extMip) const {
+ArmDimerDetector::Result ArmDimerDetector::detect(const PairedRead & seq, const Mip & extMip, size_t extArmPos) const {
 	Result ret;
-	const auto extPositions = extMip.getPossibleExtArmPos(seq.seqBase_);
-	if (extPositions.empty()) {
-		return ret;
+	if (std::numeric_limits<size_t>::max() == extArmPos) {
+		const auto extPositions = extMip.getPossibleExtArmPos(seq.seqBase_);
+		if (extPositions.empty()) {
+			return ret;
+		}
+		extArmPos = extPositions.front().pos_;
 	}
 	const auto & r1 = seq.seqBase_.seq_;
-	const size_t armEnd = extPositions.front().pos_ + extMip.extentionArmMotObj_.size();
+	const size_t armEnd = extArmPos + extMip.extentionArmMotObj_.size();
+	//most reads aren't dimers, so the same mip check runs on every read: a plain arm is compared base by base with an early stop
+	const auto & ligArm = extMip.ligationArm_;
+	const bool plainLigArm = ligArm.size() == extMip.ligationArmMotObj_.size() && std::string::npos == ligArm.find_first_of("[]{}.");
+	const uint32_t maxMismatches = errorsFor(extMip);
 	for (uint32_t insert = 0; insert <= maxInsert_; ++insert) {
-		if (ligArmAt(extMip, r1, armEnd + insert)) {
+		const bool armHere = plainLigArm ? plainArmAt(ligArm, r1, armEnd + insert, maxMismatches) : ligArmAt(extMip, r1, armEnd + insert);
+		if (armHere) {
 			if (mateIsDimer(extMip, extMip, seq)) {
 				ret.ligationArmMip_ = extMip.name_;
 				ret.insert_ = insert;

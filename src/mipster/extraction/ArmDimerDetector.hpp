@@ -59,8 +59,9 @@ public:
 	 *
 	 * @param seq the pair, with the mate reverse complemented as in extraction
 	 * @param extMip the mip the pair was assigned to
+	 * @param extArmPos where extMip's extension arm starts in R1 if already known (from assigning the pair), otherwise it's searched for
 	 */
-	[[nodiscard]] Result detect(const PairedRead & seq, const Mip & extMip) const;
+	[[nodiscard]] Result detect(const PairedRead & seq, const Mip & extMip, size_t extArmPos = std::numeric_limits<size_t>::max()) const;
 
 private:
 	static constexpr uint32_t kLen_ = 12;
@@ -75,6 +76,8 @@ private:
 
 	[[nodiscard]] static bool encode(const std::string & seq, size_t start, uint32_t & code);
 	[[nodiscard]] bool ligArmAt(const Mip & mip, const std::string & seq, size_t start) const;
+	//! for an arm without motif syntax: compare bases directly, stopping once there are more mismatches than allowed
+	[[nodiscard]] static bool plainArmAt(const std::string & arm, const std::string & seq, size_t start, uint32_t maxMismatches);
 	[[nodiscard]] uint32_t errorsFor(const Mip & mip) const { return std::min(mip.allowableErrors_, allowableErrors_); }
 	[[nodiscard]] static bool mateEndsInLigArm(const Mip & mip, const PairedRead & seq);
 	//! the mate ends in ligMip's ligation arm with extMip's extension arm at most maxInsert_ bases before it
