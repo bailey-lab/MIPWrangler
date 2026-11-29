@@ -52,7 +52,8 @@ MipExtractor::AssignedPairOutcome processAssignedPair(PairedRead & seq, const Mi
 	++counts.total;
 	auto stitchedRes = pProcessor.processPairedEnd(seq, counts, alignerObjForStitching);
 	ret.status_ = stitchedRes.status_;
-	if (njh::notIn(stitchedRes.status_, mip.allowableStatuses)) {
+	//no overlap (allowed or not) leaves nothing stitched, these mips need the R1/R2 split analysis
+	if (njh::notIn(stitchedRes.status_, mip.allowableStatuses) || nullptr == stitchedRes.combinedSeq_) {
 		ret.eCase_ = SinlgeMipExtractInfo::extractCase::BADSTITCH;
 		ret.stitchFailed_ = true;
 		MetaDataInName failedStitchingMeta;

@@ -25,6 +25,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "mipster/setUp/ExpectedTargets.hpp"
 
 
 namespace njhseq {
@@ -434,6 +435,22 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments to add to the contamination correction step script (mipCorrectForContamWithSameBarcodesMultiple)");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments to add to the clustering step script (mipClusteringMultiple)");
 	setUp.setOption(popClusteringArgs, "--popClusteringArgs", "Extra arguments to add to the population clustering step script (mipPopulationClusteringMultiple)");
+	ExpectedTargetsPars expectedPars;
+	bool overwriteOverlapStatuses = false;
+	uint32_t readLength = 0;
+	uint32_t readTrim = 1;
+	setUp.setOption(expectedPars.extractPars_.pars.genomeDir_, "--genomeDir",
+			"Directory of genomes (fasta + bowtie2 index) to find each mip's capture in; the expected read pair overlaps are then set in pairOverlapStatusesAllowed (resources/expectedTargets/ has the details)");
+	setUp.setOption(expectedPars.extractPars_.pars.primaryGenome_, "--primaryGenome", "With --genomeDir, the primary genome");
+	setUp.setOption(expectedPars.extractPars_.selectedGenomesStr, "--selectedGenomes", "With --genomeDir, the genomes to use, separated by commas, all fastas in --genomeDir by default");
+	setUp.setOption(overwriteOverlapStatuses, "--overwriteOverlapStatuses", "With --genomeDir, replace overlap statuses already in the arms table, otherwise only empty or NA cells are filled");
+	setUp.setOption(readLength, "--readLength", "With --genomeDir, the read length, measured from the fastqs by default");
+	setUp.setOption(readTrim, "--readTrim", "With --genomeDir, bases trimmed off the end of each read before stitching (mipProcessSample --r1Trim/--r2Trim)");
+	bool useBowtie2 = false;
+	setUp.setOption(useBowtie2, "--useBowtie2", "With --genomeDir, find the arms with bowtie2 instead of blastn (blastn, the default, needs <genome>_blastdb databases next to the genomes and is much faster)");
+	if (useBowtie2) {
+		expectedPars.extractPars_.useBlast = false;
+	}
 	setUp.finishSetUp(std::cout);
 	//check for required external programs
 
@@ -551,6 +568,39 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		for (const auto &inputFnps: readPairsUnrecognized) {
 			unrecognizedSampleInputFilesOut << inputFnps.first << "\t"
 															 << njh::conToStr(inputFnps.second, ",") << std::endl;
+		}
+	}
+
+	//expected read pair overlaps from the mips' captures in the genomes
+	if (!expectedPars.extractPars_.pars.genomeDir_.empty()) {
+		try {
+			uint32_t rawReadLength = readLength;
+			if (0 == rawReadLength) {
+				std::vector<bfs::path> fastqs;
+				for (const auto & samp : keys) {
+					for (const auto & f : readPairs.at(samp)) {
+						fastqs.emplace_back(f);
+					}
+					if (fastqs.size() >= 10) {
+						break;
+					}
+				}
+				rawReadLength = measureReadLength(fastqs);
+			}
+			expectedPars.readLength_ = rawReadLength > readTrim ? rawReadLength - readTrim : 0;
+			expectedPars.outDir_ = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "expectedTargets");
+			expectedPars.extractPars_.pars.numThreads_ = pars.numThreads;
+			expectedPars.extractPars_.verbose_ = setUp.pars_.verbose_;
+			auto expected = determineExpectedTargets(*mipMaster.mips_, expectedPars);
+			const auto armsFnp = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt");
+			const auto setCount = setOverlapStatusesInArmsTable(armsFnp, expected, overwriteOverlapStatuses);
+			std::cout << "Expected read pair overlaps: read length " << rawReadLength << " (" << expectedPars.readLength_ << " after trimming), "
+					<< expected.size() << " of " << mipMaster.mips_->getMipTars().size() << " mips found in the genomes, statuses set for " << setCount
+					<< (overwriteOverlapStatuses ? "" : " (cells already in the arms table kept)") << std::endl;
+		} catch (const std::exception & e) {
+			njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
+			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error working out the expected overlaps from --genomeDir ",
+					expectedPars.extractPars_.pars.genomeDir_, ": ", e.what()) };
 		}
 	}
 

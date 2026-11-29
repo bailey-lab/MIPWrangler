@@ -179,7 +179,7 @@ void MipCollection::writeCombinedArmsTable(const bfs::path & mipArmIdFiles, cons
 MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 		uint32_t allowableArmError) :mipArmIdFnp_(mipArmIdFile),
 		allowableArmError_(allowableArmError) {
-	VecStr allowableOverlapStatuses{"perfectoverlap", "r1beginsinr2", "r1endsinr2"};
+	VecStr allowableOverlapStatuses{"perfectoverlap", "r1beginsinr2", "r1endsinr2", "nooverlap"};
 	//several arms tables (combined panels) can be given separated by commas
 	VecStr rowSources;
 	table mipInfo = readArmsTables(mipArmIdFile, rowSources);
@@ -244,8 +244,16 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 				ss << "options are (not case sensitive): " << njh::conToStr(allowableOverlapStatuses, ",") << "\n";
 				throw std::runtime_error { ss.str() };
 			}
+			//no overlap means the reads can't be stitched, so it can't be listed with statuses that stitch
+			if (njh::in(std::string("nooverlap"), overlapStatuses) && overlapStatuses.size() > 1) {
+				throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error for ", currentMipName, ", NoOverlap can't be combined with other statuses: ",
+						row[mipInfo.getColPos("pairOverlapStatusesAllowed")]) };
+			}
 			//the listed statuses replace the default
 			mips_[row[mipInfo.getColPos("mip_id")]].allowableStatuses.clear();
+			if(njh::in(std::string("nooverlap"), overlapStatuses)) {
+				mips_[row[mipInfo.getColPos("mip_id")]].allowableStatuses.emplace_back(PairedReadProcessor::ReadPairOverLapStatus::NOOVERLAP);
+			}
 			if(njh::in(std::string("perfectoverlap"), overlapStatuses)) {
 				mips_[row[mipInfo.getColPos("mip_id")]].allowableStatuses.emplace_back(PairedReadProcessor::ReadPairOverLapStatus::PERFECTOVERLAP);
 			}
@@ -394,7 +402,10 @@ void MipCollection::writeMipArmsFile(const OutOptions & outOpts) const {
 		out << "\t" << "min_capture_length";
 	}
 	out << std::endl;
-	for (const auto& mip: mips_) {
+	auto mipNames = getMipTars();
+	MipNameSorter::sort(mipNames);
+	for (const auto & mipName : mipNames) {
+		const auto & mip = *mips_.find(mipName);
 		VecStr overlaps;
 		if(mip.second.allowableStatuses.empty()) {
 			overlaps.emplace_back("R1ENDSINR2");
@@ -408,7 +419,7 @@ void MipCollection::writeMipArmsFile(const OutOptions & outOpts) const {
 				<< "\t" << mip.second.regionGroup_
 				<< "\t" << mip.second.mipSet_
 				<< "\t" << mip.second.extentionArm_
-				<< "\t" << mip.second.ligationArm_
+				<< "\t" << mip.second.ligationArm5_to_3prime_ //as written in arms tables, ligationArm_ is its reverse complement
 				<< "\t" << mip.second.extBarcodeLen_
 				<< "\t" << mip.second.ligBarcodeLen_
 				<< "\t" << njh::conToStr(overlaps, ",");
