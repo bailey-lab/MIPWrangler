@@ -136,6 +136,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(exPars.wiggleRoom, "--wiggleRoom", "Amount of bases the arms can be shifted from their expected position");
 	setUp.setOption(exPars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, can be set for each mip individually in the mip table");
 	setUp.setOption(exPars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(exPars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
 	setUp.setOption(exPars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
 	setUp.setOption(exPars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
 	setUp.setOption(exPars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");

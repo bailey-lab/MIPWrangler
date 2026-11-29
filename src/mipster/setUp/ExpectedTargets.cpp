@@ -75,8 +75,7 @@ std::map<std::string, ExpectedTarget> determineExpectedTargets(const MipCollecti
 		throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, the read length needs to be set") };
 	}
 	ensureDirectory(pars.outDir_);
-	auto targets = mips.getMipTars();
-	MipNameSorter::sort(targets);
+	auto targets = mips.getExtractionMipTars();
 	// the arms as primers: the extension arm starts the capture, the ligation arm (as written) ends it on the other strand
 	const auto primersFnp = njh::files::make_path(pars.outDir_, "mip_targets_as_primers.tab.txt");
 	{

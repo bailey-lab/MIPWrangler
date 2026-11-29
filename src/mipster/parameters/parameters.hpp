@@ -93,6 +93,7 @@ struct mipIllumArmExtractionPars : mipCorePars{
 	bool noArmDimerCheck = false; //!< don't look for arm dimers (an extension arm followed almost directly by a ligation arm)
 	uint32_t armDimerMaxInsert = 10; //!< the most bases between the extension and ligation arm for a read to count as an arm dimer
 	uint32_t armDimerAllowableErrors = 2; //!< the most mismatches in each arm when checking for arm dimers
+	uint32_t splitReadLength = 150; //!< for mips analysed as R1/R2 halves, the read length the halves are cut to (barcode and arm included)
   QualFilteringPars qFilPars_;
 	bool cacheAlignments = false;
 	bool keepIntermediateFiles = false;
@@ -121,6 +122,7 @@ struct mipIllumArmExtractionParsMultiple : public mipIllumArmExtractionPars {
 		ret.noArmDimerCheck = noArmDimerCheck;
 		ret.armDimerMaxInsert = armDimerMaxInsert;
 		ret.armDimerAllowableErrors = armDimerAllowableErrors;
+		ret.splitReadLength = splitReadLength;
 		ret.fileOpenLimit_ = fileOpenLimit_;
 		ret.sampleName = newSampleName;
 		ret.qFilPars_ = qFilPars_;
@@ -151,6 +153,7 @@ struct extractFromRawParsMultiple : public extractFromRawPars {
 		ret.noArmDimerCheck = noArmDimerCheck;
 		ret.armDimerMaxInsert = armDimerMaxInsert;
 		ret.armDimerAllowableErrors = armDimerAllowableErrors;
+		ret.splitReadLength = splitReadLength;
 		ret.fileOpenLimit_ = fileOpenLimit_;
 		ret.sampleName = newSampleName;
 		ret.qFilPars_ = qFilPars_;

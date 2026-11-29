@@ -92,6 +92,68 @@ MipExtractor::AssignedPairOutcome processAssignedPair(PairedRead & seq, const Mi
 	return ret;
 }
 
+/**@brief Make one half (R1 or R2) of a pair of a mip that can't be stitched, as a read laid out like a stitched one
+ *
+ * The extension barcode and arm come from R1 and the ligation arm and barcode from R2 (as the mate, reverse
+ * complemented), so the barcodes and arm trimming work as for stitched reads. In between goes a fixed length
+ * stretch: R1 right after the extension arm, or R2 right before the ligation arm, so every read of the half covers
+ * the same bases. The halves then get the same quality checks as stitched reads.
+ */
+struct SplitHalf {
+	SinlgeMipExtractInfo::extractCase eCase_{SinlgeMipExtractInfo::extractCase::NONE};
+	std::shared_ptr<seqInfo> read_; //!< nullptr when the half couldn't be made
+	bool passed_ = false;
+};
+
+SplitHalf makeSplitHalf(const PairedRead & seq, const Mip & parent, const Mip & half, uint32_t readNum,
+		uint32_t splitReadLength, const QualFilteringPars & qFilPars) {
+	SplitHalf ret;
+	const auto & r1 = seq.seqBase_;
+	const auto & mate = seq.mateSeqBase_;
+	const auto extPositions = parent.getPossibleExtArmPos(r1);
+	const auto ligPositions = parent.getPossibleLigArmPos(mate);
+	if (extPositions.empty() || ligPositions.empty()) {
+		ret.eCase_ = SinlgeMipExtractInfo::extractCase::BADREVERSE;
+		return ret;
+	}
+	const size_t armEnd = extPositions.front().pos_ + parent.extentionArmMotObj_.size();
+	const size_t ligStart = ligPositions.front().pos_;
+	const size_t ligEnd = std::min<size_t>(len(mate), ligStart + parent.ligationArmMotObj_.size() + parent.ligBarcodeLen_);
+	const uint32_t usedByArms = 1 == readNum ? parent.extBarcodeLen_ + parent.extentionArmMotObj_.size() : parent.ligBarcodeLen_ + parent.ligationArmMotObj_.size();
+	const size_t partLen = splitReadLength > usedByArms ? splitReadLength - usedByArms : 0;
+	const bool longEnough = 1 == readNum ? armEnd + partLen <= len(r1) : partLen <= ligStart;
+	if (0 == partLen || !longEnough) {
+		ret.eCase_ = SinlgeMipExtractInfo::extractCase::MINLENBAD;
+		return ret;
+	}
+	const size_t partStart = 1 == readNum ? armEnd : ligStart - partLen;
+	const auto & partSource = 1 == readNum ? r1 : mate;
+	std::string bases = r1.seq_.substr(0, armEnd) + partSource.seq_.substr(partStart, partLen) + mate.seq_.substr(ligStart, ligEnd - ligStart);
+	std::vector<uint8_t> quals(r1.qual_.begin(), r1.qual_.begin() + armEnd);
+	quals.insert(quals.end(), partSource.qual_.begin() + partStart, partSource.qual_.begin() + partStart + partLen);
+	quals.insert(quals.end(), mate.qual_.begin() + ligStart, mate.qual_.begin() + ligEnd);
+	ret.read_ = std::make_shared<seqInfo>(r1.name_, bases, quals);
+	ret.eCase_ = half.checkRead(*ret.read_, qFilPars);
+	const auto failedQaulifierName = MipExtractionStats::getNameForCase(ret.eCase_);
+	if (!failedQaulifierName.empty()) {
+		MetaDataInName failedQcMeta;
+		failedQcMeta.addMeta("failed", '_' == failedQaulifierName.front() ? failedQaulifierName.substr(1) : failedQaulifierName);
+		ret.read_->name_.append(failedQcMeta.createMetaName());
+		return ret;
+	}
+	BarcodeInfo barInfo = half.determineExtBarcode(*ret.read_);
+	half.determineLigBarcode(*ret.read_, barInfo);
+	MetaDataInName barMeta;
+	barMeta.addMeta("extBar", barInfo.extBar_);
+	if (!barInfo.ligBar_.empty()) {
+		barMeta.addMeta("ligBar", barInfo.ligBar_);
+	}
+	barMeta.addMeta("fullBar_", barInfo.fullBar_);
+	ret.read_->name_.append(barMeta.createMetaName());
+	ret.passed_ = true;
+	return ret;
+}
+
 /**@brief The legacy outputs, a fastq per mip target in the sample's extraction directory plus the filtered off reads
  *
  */
@@ -197,13 +259,20 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 	for (const auto & mip : allMipTargets) {
 		ret.pairStitchingCounts_[mip] = PairedReadProcessor::ProcessedResultsCounts{};
 	}
+	//reads are only assigned to real mips, never to the R1/R2 halves of the ones that can't be stitched
+	VecStr assignableTargets;
+	for (const auto & mKey : allMipTargets) {
+		if (!mips.isSplitTarget(mKey)) {
+			assignableTargets.emplace_back(mKey);
+		}
+	}
 	std::unique_ptr<ArmDimerDetector> dimerDetector;
 	if (!pars.noArmDimerCheck) {
-		dimerDetector = std::make_unique<ArmDimerDetector>(mips, allMipTargets, pars.armDimerMaxInsert, pars.armDimerAllowableErrors);
+		dimerDetector = std::make_unique<ArmDimerDetector>(mips, assignableTargets, pars.armDimerMaxInsert, pars.armDimerAllowableErrors);
 	}
 	std::vector<const Mip *> targetMips;
-	targetMips.reserve(allMipTargets.size());
-	for (const auto & mKey : allMipTargets) {
+	targetMips.reserve(assignableTargets.size());
+	for (const auto & mKey : assignableTargets) {
 		targetMips.emplace_back(&mips.mips_.at(mKey));
 	}
 	for(const auto & sampleIOOpt : sampleIOOpts){
@@ -330,6 +399,21 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 						sink.armDimer(assigned->name_, seq);
 						continue;
 					}
+				}
+				if (mips.hasSplitTargets(assigned->name_)) {
+					const auto & halves = mips.splitTargetsOf_.at(assigned->name_);
+					for (const uint32_t readNum : { 1U, 2U }) {
+						const auto & half = mips.mips_.at(1 == readNum ? halves.first : halves.second);
+						++ret.pairStitchingCounts_[half.name_].total;
+						auto halfRes = makeSplitHalf(seq, *assigned, half, readNum, pars.splitReadLength, pars.qFilPars_);
+						ret.stats_.increaseCount(half.name_, halfRes.eCase_);
+						if (nullptr == halfRes.read_) {
+							sink.failedStitch(half.name_, seq);
+						} else {
+							sink.stitched(half.name_, *halfRes.read_, halfRes.passed_);
+						}
+					}
+					continue;
 				}
 				auto outcome = processAssignedPair(seq, *assigned, pProcessor,
 						ret.pairStitchingCounts_[assigned->name_], alignerObjForStitching, pars.qFilPars_);

@@ -72,6 +72,24 @@ public:
 	VecStr getMipTars() const;
 	VecStr getMipRegionsForFams(const VecStr & mipFams) const;
 
+	/**@name Split targets
+	 * A mip whose only allowed read pair overlap is NoOverlap can't be stitched, so each of its pairs is analysed as
+	 * two halves: R1 after the extension arm and R2 before the ligation arm, as the targets <family>-R1 and
+	 * <family>-R2 (mip ids with -R1/-R2 before _ref). They're made when the arms are read, so every program reading
+	 * the same arms table has them; reads are only ever assigned to the parent mip.
+	 */
+	///@{
+	std::unordered_map<std::string, std::pair<std::string, std::string>> splitTargetsOf_; //!< parent mip -> (R1 half, R2 half)
+	std::unordered_map<std::string, std::pair<std::string, uint32_t>> splitParentOf_; //!< half -> (parent mip, 1 or 2)
+	[[nodiscard]] bool isSplitTarget(const std::string & mipTar) const;
+	[[nodiscard]] bool hasSplitTargets(const std::string & mipTar) const;
+	//! all targets but the split halves, the ones reads are assigned to
+	[[nodiscard]] VecStr getExtractionMipTars() const;
+	//! the families plus the families of their split halves
+	[[nodiscard]] VecStr addSplitFamilies(const VecStr & families) const;
+	[[nodiscard]] static std::string splitTargetName(const std::string & name, uint32_t readNum);
+	///@}
+
 	std::string getFamilyForTarget(const std::string & mipTarget) const;
 
 	bool hasMipFamily(const std::string & mipFam) const;

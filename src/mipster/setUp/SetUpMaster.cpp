@@ -305,6 +305,8 @@ void SetUpMaster::createPopClusMipDirs(uint32_t numThreads) const {
 void SetUpMaster::loadMipsSampsInfo(uint32_t allowableArmErrors){
 	mips_ = std::make_shared<MipCollection>(mipArmFnp_, allowableArmErrors);
 	names_ = std::make_shared<MipsSamplesNames>(mipsSampsNamesFnp_);
+	//mips that can't be stitched are analysed as R1 and R2 halves, their families come with the parent's
+	names_->mips_ = mips_->addSplitFamilies(names_->mips_);
 }
 
 void SetUpMaster::checkDirStructThrow(const std::string & funcName) const{

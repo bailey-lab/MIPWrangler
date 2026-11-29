@@ -111,7 +111,8 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		return arg;
 	};
 	MipCollection mips(mipArmsFnp, 6);
-	auto families = familiesArg.empty() ? mips.getMipFamilies() : readList(familiesArg);
+	//the R1/R2 halves of mips that can't be stitched come with their parent's family
+	auto families = mips.addSplitFamilies(familiesArg.empty() ? mips.getMipFamilies() : readList(familiesArg));
 	for (const auto & fam : families) {
 		if (!mips.hasMipFamily(fam)) {
 			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, family ", fam, " isn't in ", mipArmsFnp) };

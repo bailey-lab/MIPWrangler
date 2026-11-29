@@ -604,6 +604,31 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		}
 	}
 
+	//reload the arms as they'll be used (statuses from the genomes, R1/R2 halves of mips that can't be stitched)
+	mipMaster.loadMipsSampsInfo(pars.allowableErrors);
+	mipMaster.mips_->setAllMinCaptureLength(pars.minCaptureLength);
+	mipMaster.mips_->setAllWiggleRoomInArm(pars.wiggleRoom);
+	std::string splitArgs;
+	if (!mipMaster.mips_->splitTargetsOf_.empty()) {
+		uint32_t rawReadLength = readLength;
+		if (0 == rawReadLength) {
+			std::vector<bfs::path> fastqs;
+			for (const auto & samp : keys) {
+				for (const auto & f : readPairs.at(samp)) {
+					fastqs.emplace_back(f);
+				}
+				if (fastqs.size() >= 10) {
+					break;
+				}
+			}
+			rawReadLength = measureReadLength(fastqs);
+		}
+		const uint32_t splitReadLength = rawReadLength > readTrim ? rawReadLength - readTrim : rawReadLength;
+		splitArgs = njh::pasteAsStr("--splitReadLength ", splitReadLength);
+		std::cout << mipMaster.mips_->splitTargetsOf_.size() << " mips can't be stitched (NoOverlap) and are analysed as R1 and R2 halves cut to "
+				<< splitReadLength << " bases" << std::endl;
+	}
+
 	Json::Value logs;
 	logs["mainCommand"] = setUp.commands_.commandLine_;
 	std::mutex logsMut;
@@ -646,7 +671,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 			scriptPars.expectedTargets = njh::files::make_path(expectedPars.outDir_, "expectedTargets.tsv");
 		}
 		VecStr extraArgs;
-		for (const auto & args : {processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
+		for (const auto & args : {splitArgs, processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
 			if (!args.empty()) {
 				extraArgs.emplace_back(args);
 			}
@@ -670,7 +695,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		scriptPars.wiggleRoom = pars.wiggleRoom;
 		scriptPars.minCaptureLength = pars.minCaptureLength;
 		scriptPars.refDir = pars.refDir;
-		scriptPars.extractionArgs = extractionArgs;
+		scriptPars.extractionArgs = njh::conToStr(VecStr{splitArgs, extractionArgs}, " ");
 		scriptPars.barcodeCorrectionArgs = barcodeCorrectionArgs;
 		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
 		scriptPars.clusteringArgs = clusteringArgs;
@@ -722,6 +747,7 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 									"Amount of bases to allow the arms including barcode to be from the front of the read");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
 	setUp.setOption(pars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(pars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
 	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
 	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
@@ -925,6 +951,7 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 						"Amount of bases to allow the arms including barcode to be from the front of the read");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
 	setUp.setOption(pars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(pars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
 	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
 	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");

@@ -265,12 +265,85 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 			}
 		}
 	}
+	// mips that can't be stitched are analysed as R1 and R2 halves
+	VecStr splitParents;
+	for (const auto & mip : mips_) {
+		if (1 == mip.second.allowableStatuses.size() && PairedReadProcessor::ReadPairOverLapStatus::NOOVERLAP == mip.second.allowableStatuses.front()) {
+			splitParents.emplace_back(mip.first);
+		}
+	}
+	for (const auto & parentName : splitParents) {
+		const auto parent = mips_.at(parentName);
+		std::pair<std::string, std::string> halves;
+		for (const uint32_t readNum : { 1U, 2U }) {
+			Mip half = parent;
+			half.name_ = splitTargetName(parent.name_, readNum);
+			half.familyName_ = njh::pasteAsStr(parent.familyName_, "-R", readNum);
+			half.allowableStatuses = { PairedReadProcessor::ReadPairOverLapStatus::R1ENDSINR2 };
+			if (njh::in(half.name_, mips_)) {
+				throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", half.name_,
+						" is in the arms table but is also the name of a split half of ", parentName) };
+			}
+			(1 == readNum ? halves.first : halves.second) = half.name_;
+			splitParentOf_[half.name_] = std::make_pair(parentName, readNum);
+			mips_.emplace(half.name_, half);
+		}
+		splitTargetsOf_[parentName] = halves;
+	}
 	std::set<std::string> mipFamilies;
 	for (const auto & mip : mips_) {
 		mipFamilies.insert(mip.second.familyName_);
 		mipNamesForFamily_[mip.second.familyName_].emplace_back(mip.second.name_);
 	}
 	mipFamilies_ = VecStr(mipFamilies.begin(), mipFamilies.end());
+}
+
+std::string MipCollection::splitTargetName(const std::string & name, uint32_t readNum) {
+	const std::string suffix = njh::pasteAsStr("-R", readNum);
+	if (njh::endsWith(name, "_ref")) {
+		return name.substr(0, name.size() - 4) + suffix + "_ref";
+	}
+	return name + suffix;
+}
+
+bool MipCollection::isSplitTarget(const std::string & mipTar) const {
+	return splitParentOf_.end() != splitParentOf_.find(mipTar);
+}
+
+bool MipCollection::hasSplitTargets(const std::string & mipTar) const {
+	return splitTargetsOf_.end() != splitTargetsOf_.find(mipTar);
+}
+
+VecStr MipCollection::getExtractionMipTars() const {
+	VecStr ret;
+	for (const auto & mip : mips_) {
+		if (!isSplitTarget(mip.first)) {
+			ret.emplace_back(mip.first);
+		}
+	}
+	MipNameSorter::sort(ret);
+	return ret;
+}
+
+VecStr MipCollection::addSplitFamilies(const VecStr & families) const {
+	VecStr ret;
+	std::set<std::string> seen;
+	auto add = [&](const std::string & fam) {
+		if (seen.emplace(fam).second) {
+			ret.emplace_back(fam);
+		}
+	};
+	for (const auto & fam : families) {
+		add(fam);
+		for (const auto & mipName : getMipsForFamily(fam)) {
+			auto search = splitTargetsOf_.find(mipName);
+			if (splitTargetsOf_.end() != search) {
+				add(mips_.at(search->second.first).familyName_);
+				add(mips_.at(search->second.second).familyName_);
+			}
+		}
+	}
+	return ret;
 }
 
 
@@ -402,8 +475,7 @@ void MipCollection::writeMipArmsFile(const OutOptions & outOpts) const {
 		out << "\t" << "min_capture_length";
 	}
 	out << std::endl;
-	auto mipNames = getMipTars();
-	MipNameSorter::sort(mipNames);
+	auto mipNames = getExtractionMipTars();
 	for (const auto & mipName : mipNames) {
 		const auto & mip = *mips_.find(mipName);
 		VecStr overlaps;

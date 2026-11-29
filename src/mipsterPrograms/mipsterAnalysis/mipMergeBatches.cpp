@@ -132,6 +132,10 @@ Json::Value writeOverlapStatusReport(const bfs::path & targetStatsFnp, const Mip
 	table targetStats(targetStatsFnp, "\t", true);
 	for (const auto & row : targetStats) {
 		const auto & mipName = row[targetStats.getColPos("mipTarget")];
+		//R1/R2 halves aren't stitched
+		if (mips.isSplitTarget(mipName)) {
+			continue;
+		}
 		auto & counts = byMip[mipName];
 		counts.family_ = row[targetStats.getColPos("mipFamily")];
 		std::map<Status, uint64_t> sampleCounts;
