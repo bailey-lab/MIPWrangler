@@ -243,6 +243,9 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 	if (!pars.samplesMeta.empty()) {
 		run << " --samplesMeta " << q(pars.samplesMeta);
 	}
+	if (!pars.expectedTargets.empty()) {
+		run << " --expectedTargets " << q(pars.expectedTargets);
+	}
 	run << " --overWrite\n";
 	run << "checkStep $? \"mipMergeBatches\"\n";
 	writeScript(njh::files::make_path(scriptsDir, "runAnalysis.sh"), run.str());

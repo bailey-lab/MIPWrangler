@@ -85,4 +85,8 @@ uint32_t measureReadLength(const std::vector<bfs::path> & fastqs, uint32_t reads
 
 std::string overlapStatusesStr(const std::vector<PairedReadProcessor::ReadPairOverLapStatus> & statuses);
 
+/**@brief The status for a name as PairedReadProcessor::getOverlapStatusStr writes it (case doesn't matter)
+ */
+PairedReadProcessor::ReadPairOverLapStatus overlapStatusFromStr(const std::string & status);
+
 }  // namespace njhseq

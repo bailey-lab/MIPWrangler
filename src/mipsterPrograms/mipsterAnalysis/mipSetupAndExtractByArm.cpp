@@ -642,6 +642,9 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		if (nullptr != mipMaster.meta_) {
 			scriptPars.samplesMeta = njh::files::make_path(mipMaster.directoryMaster_.masterDir_, "resources", "samplesMeta.tab.txt");
 		}
+		if (!expectedPars.outDir_.empty()) {
+			scriptPars.expectedTargets = njh::files::make_path(expectedPars.outDir_, "expectedTargets.tsv");
+		}
 		VecStr extraArgs;
 		for (const auto & args : {processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
 			if (!args.empty()) {

@@ -25,6 +25,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "mipster/setUp/ExpectedTargets.hpp"
 #include <njhseq/objects/BioDataObject/pmo/pmoUtils.hpp>
 
 namespace njhseq {
@@ -79,6 +80,153 @@ uint32_t toU32(const std::string & str) {
 	return static_cast<uint32_t>(std::llround(std::stod(str)));
 }
 
+/**@brief Compare each mip's allowed read pair overlaps with how its pairs stitched, summed over the samples
+ *
+ * Writes one row per mip target with pairs by stitch status, the share in the allowed statuses, how many samples had
+ * a most common status that isn't allowed, a flag and suggested statuses (any status with at least 10% of the
+ * stitched pairs, or NOOVERLAP when most pairs didn't overlap). Suggestions are only reported, never applied.
+ * With the expected targets from the genomes (mipSetup --genomeDir), statuses the genomes don't expect aren't
+ * suggested: read through on a mip whose captures are all longer than the reads means short artifact fragments.
+ * @return counts of mips per flag
+ */
+Json::Value writeOverlapStatusReport(const bfs::path & targetStatsFnp, const MipCollection & mips, const OutOptions & outOpts, uint32_t minPairs,
+		const bfs::path & expectedTargetsFnp) {
+	using Status = PairedReadProcessor::ReadPairOverLapStatus;
+	const std::vector<std::pair<Status, std::string>> stitchCols {
+		{ Status::R1ENDSINR2, "stitch_r1EndsInR2" }, { Status::R1BEGINSINR2, "stitch_r1BeginsInR2" },
+		{ Status::PERFECTOVERLAP, "stitch_perfectOverlap" }, { Status::R1ALLINR2, "stitch_r1AllInR2" },
+		{ Status::R2ALLINR1, "stitch_r2AllInR1" } };
+	struct Counts {
+		std::string family_;
+		std::map<Status, uint64_t> stitched_;
+		uint64_t overlapFail_ = 0;
+		uint32_t samples_ = 0;
+		uint32_t samplesDominantNotAllowed_ = 0;
+	};
+	std::map<std::string, Counts> byMip;
+	struct Expected {
+		std::vector<Status> statuses_;
+		std::string fragments_;
+		std::string overlap_;
+	};
+	std::map<std::string, Expected> expected;
+	if (!expectedTargetsFnp.empty()) {
+		table expectedTab(expectedTargetsFnp, "\t", true);
+		for (const auto & row : expectedTab) {
+			if ("true" != row[expectedTab.getColPos("found")]) {
+				continue;
+			}
+			Expected exp;
+			for (const auto & status : tokenizeString(row[expectedTab.getColPos("expectedOverlapStatuses")], ",")) {
+				exp.statuses_.emplace_back(overlapStatusFromStr(status));
+			}
+			const auto minFrag = toU32(row[expectedTab.getColPos("minFragment")]);
+			const auto maxFrag = toU32(row[expectedTab.getColPos("maxFragment")]);
+			const auto readLength = toU32(row[expectedTab.getColPos("readLength")]);
+			exp.fragments_ = minFrag == maxFrag ? estd::to_string(minFrag) : njh::pasteAsStr(minFrag, "-", maxFrag);
+			//bases the reads of the longest capture overlap by, negative when they can't
+			exp.overlap_ = estd::to_string(static_cast<int64_t>(2 * readLength) - static_cast<int64_t>(maxFrag));
+			expected.emplace(row[expectedTab.getColPos("mip_id")], exp);
+		}
+	}
+	table targetStats(targetStatsFnp, "\t", true);
+	for (const auto & row : targetStats) {
+		const auto & mipName = row[targetStats.getColPos("mipTarget")];
+		auto & counts = byMip[mipName];
+		counts.family_ = row[targetStats.getColPos("mipFamily")];
+		std::map<Status, uint64_t> sampleCounts;
+		uint64_t sampleTotal = 0;
+		for (const auto & col : stitchCols) {
+			const auto count = toU32(row[targetStats.getColPos(col.second)]);
+			counts.stitched_[col.first] += count;
+			sampleCounts[col.first] = count;
+			sampleTotal += count;
+		}
+		const auto fail = toU32(row[targetStats.getColPos("stitch_overlapFail")]);
+		counts.overlapFail_ += fail;
+		sampleTotal += fail;
+		//judge a sample only on a reasonable number of pairs
+		if (sampleTotal >= 20) {
+			++counts.samples_;
+			Status dominant = Status::NOOVERLAP;
+			uint64_t dominantCount = fail;
+			for (const auto & sc : sampleCounts) {
+				if (sc.second > dominantCount) {
+					dominant = sc.first;
+					dominantCount = sc.second;
+				}
+			}
+			if (mips.hasMipTarget(mipName) && njh::notIn(dominant, mips.mips_.at(mipName).allowableStatuses)) {
+				++counts.samplesDominantNotAllowed_;
+			}
+		}
+	}
+	std::map<std::string, uint32_t> flagCounts;
+	OutputStream out(outOpts);
+	out << "mipTarget\tmipFamily\tallowedStatuses\tpairs\tr1EndsInR2\tr1BeginsInR2\tperfectOverlap\tr1AllInR2\tr2AllInR1\toverlapFail"
+			"\tfracInAllowed\tsamplesJudged\tsamplesMostlyNotAllowed\texpectedStatuses\texpectedFragment\texpectedOverlap\tflag\tsuggestedStatuses" << "\n";
+	auto mipNames = getVectorOfMapKeys(byMip);
+	MipNameSorter::sort(mipNames);
+	for (const auto & mipName : mipNames) {
+		const auto & counts = byMip.at(mipName);
+		std::vector<Status> allowed { Status::R1ENDSINR2 };
+		if (mips.hasMipTarget(mipName) && !mips.mips_.at(mipName).allowableStatuses.empty()) {
+			allowed = mips.mips_.at(mipName).allowableStatuses;
+		}
+		uint64_t stitched = 0;
+		uint64_t inAllowed = 0;
+		for (const auto & sc : counts.stitched_) {
+			stitched += sc.second;
+			if (njh::in(sc.first, allowed)) {
+				inAllowed += sc.second;
+			}
+		}
+		const uint64_t total = stitched + counts.overlapFail_;
+		if (njh::in(Status::NOOVERLAP, allowed)) {
+			inAllowed += counts.overlapFail_;
+		}
+		const double fracInAllowed = total > 0 ? static_cast<double>(inAllowed) / total : 0;
+		const auto expSearch = expected.find(mipName);
+		const bool hasExpected = expected.end() != expSearch;
+		VecStr suggested;
+		std::string flag;
+		if (total < minPairs) {
+			flag = "fewPairs";
+		} else if (counts.overlapFail_ * 2 > total) {
+			//mostly no overlap: too long to stitch, a repeat that breaks stitching, or a poor run
+			flag = njh::in(Status::NOOVERLAP, allowed) ? "ok" : "mostlyOverlapFail";
+			suggested.emplace_back(PairedReadProcessor::getOverlapStatusStr(Status::NOOVERLAP));
+		} else {
+			flag = fracInAllowed >= 0.5 ? "ok" : "allowedMinority";
+			bool unexpected = false;
+			for (const auto & sc : counts.stitched_) {
+				if (sc.second * 10 >= stitched && Status::R1ALLINR2 != sc.first && Status::R2ALLINR1 != sc.first) {
+					if (hasExpected && njh::notIn(sc.first, expSearch->second.statuses_)) {
+						unexpected = true;
+						continue;
+					}
+					suggested.emplace_back(PairedReadProcessor::getOverlapStatusStr(sc.first));
+				}
+			}
+			if ("allowedMinority" == flag && unexpected) {
+				//e.g. read through on a mip whose captures are all longer than the reads
+				flag = "unexpectedShortFragments";
+			}
+		}
+		++flagCounts[flag];
+		out << mipName << "\t" << counts.family_ << "\t" << overlapStatusesStr(allowed) << "\t" << total;
+		for (const auto & col : stitchCols) {
+			out << "\t" << counts.stitched_.at(col.first);
+		}
+		out << "\t" << counts.overlapFail_ << "\t" << roundDecPlaces(fracInAllowed, 4) << "\t" << counts.samples_ << "\t"
+				<< counts.samplesDominantNotAllowed_ << "\t"
+				<< (hasExpected ? overlapStatusesStr(expSearch->second.statuses_) : std::string("NA")) << "\t"
+				<< (hasExpected ? expSearch->second.fragments_ : std::string("NA")) << "\t"
+				<< (hasExpected ? expSearch->second.overlap_ : std::string("NA")) << "\t" << flag << "\t" << (suggested.empty() ? std::string("NA") : njh::conToStr(suggested, ",")) << "\n";
+	}
+	return njh::json::toJson(flagCounts);
+}
+
 }  // namespace
 
 int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & inputCommands) {
@@ -93,7 +241,7 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	bool noPmo = false;
 	mipsterAnalysisSetUp setUp(inputCommands);
 	setUp.description_ = "Merge the per sample stats of mipProcessSample and the tables of the mipPopulationClusteringBatch batches into final tables and a PMO; "
-			"writes allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz and PMO.json.gz to --outDir";
+			"writes allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz, overlapStatusReport.tsv and PMO.json.gz to --outDir";
 	setUp.processVerbose();
 	setUp.processDebug();
 	setUp.setOption(batchDir, "--batchDir", "Directory with the <batch>.allInfo.tab.txt.gz and <batch>.sampleClusters.tab.txt.gz files of mipPopulationClusteringBatch", true);
@@ -105,6 +253,10 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	setUp.setOption(panelName, "--pmoPanelName", "Panel name for the PMO, default is the mipset column values of the arms file joined by _");
 	setUp.setOption(noPmo, "--noPmo", "Don't write the PMO");
 	setUp.setOption(overWrite, "--overWrite", "Overwrite the output files if they exist");
+	uint32_t overlapReportMinPairs = 100;
+	bfs::path expectedTargetsFnp;
+	setUp.setOption(expectedTargetsFnp, "--expectedTargets", "expectedTargets.tsv from mipSetup --genomeDir or ExtractTargetsFromGenomes, used in overlapStatusReport.tsv");
+	setUp.setOption(overlapReportMinPairs, "--overlapReportMinPairs", "In overlapStatusReport.tsv, mips with fewer pairs over all samples are flagged fewPairs instead of judged");
 	setUp.finishSetUp(std::cout);
 
 	ensureDirectory(outDir);
@@ -121,6 +273,7 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	const auto targetStatsOpts = outOpts("targetStats.tsv.gz");
 	const auto sampleStatsOpts = outOpts("sampleStats.tsv.gz");
 	const auto pmoOpts = outOpts("PMO.json.gz");
+	const auto overlapReportOpts = outOpts("overlapStatusReport.tsv");
 
 	Json::Value log;
 	log["command"] = inputCommands.commandLine_;
@@ -128,13 +281,14 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	log["sampleClustersRows"] = njh::json::toJson(concatenateTables(filesEndingWith(batchDir, ".sampleClusters.tab.txt.gz"), sampleClustersOpts));
 	log["targetStatsRows"] = njh::json::toJson(concatenateTables(filesEndingWith(perSampleDir, ".targetStats.tsv"), targetStatsOpts));
 	log["sampleStatsRows"] = njh::json::toJson(concatenateTables(filesEndingWith(perSampleDir, ".sampleStats.tsv"), sampleStatsOpts));
+	MipCollection mips(mipArmsFnp, 6);
+	log["overlapStatusReport"] = writeOverlapStatusReport(targetStatsOpts.outName(), mips, overlapReportOpts, overlapReportMinPairs, expectedTargetsFnp);
 	if (noPmo) {
 		return 0;
 	}
 
 	// ---- PMO
 	using namespace pmo;
-	MipCollection mips(mipArmsFnp, 6);
 	PortableMicrohaplotypeObject pmoObj;
 	pmoObj.pmo_header_.pmo_version_ = PMO_SCHEMA_VERSION;
 	pmoObj.pmo_header_.creation_date_ = njh::getCurrentDate();

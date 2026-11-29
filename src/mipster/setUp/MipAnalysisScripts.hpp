@@ -71,6 +71,7 @@ struct MipSlimAnalysisScriptsPars {
 	uint32_t wiggleRoom = 0;
 	uint32_t minCaptureLength = 30;
 	bfs::path samplesMeta;
+	bfs::path expectedTargets;       //!< expectedTargets.tsv from --genomeDir, for mipMergeBatches' overlap report
 	std::string processSampleArgs;   //!< extra arguments for mipProcessSample
 	std::string contamCorrectionArgs;
 	std::string clusteringArgs;

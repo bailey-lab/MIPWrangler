@@ -59,6 +59,17 @@ std::string overlapStatusesStr(const std::vector<PairedReadProcessor::ReadPairOv
 	return njh::conToStr(strs, ",");
 }
 
+PairedReadProcessor::ReadPairOverLapStatus overlapStatusFromStr(const std::string & status) {
+	using Status = PairedReadProcessor::ReadPairOverLapStatus;
+	const auto upper = njh::strToUpperRet(status);
+	for (const auto candidate : { Status::NOOVERLAP, Status::R1BEGINSINR2, Status::R1ENDSINR2, Status::R1ALLINR2, Status::R2ALLINR1, Status::PERFECTOVERLAP, Status::AUTO }) {
+		if (PairedReadProcessor::getOverlapStatusStr(candidate) == upper) {
+			return candidate;
+		}
+	}
+	throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, unrecognized overlap status: ", status) };
+}
+
 std::map<std::string, ExpectedTarget> determineExpectedTargets(const MipCollection & mips, const ExpectedTargetsPars & pars) {
 	if (0 == pars.readLength_) {
 		throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, the read length needs to be set") };
