@@ -177,7 +177,7 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 			if (pars.noContamCorrection) {
 				out << " --clusterSamples";
 				if (!pars.clusteringArgs.empty()) {
-					out << " --clusteringArgs '" << njh::replaceString(pars.clusteringArgs, "'", "'\\''") << "'";
+					out << " --clusteringArgs='" << njh::replaceString(pars.clusteringArgs, "'", "'\\''") << "'";
 				}
 			}
 			out << (pars.processSampleArgs.empty() ? std::string("") : " " + pars.processSampleArgs)
@@ -210,15 +210,16 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 			if (!pars.samplesMeta.empty()) {
 				out << " --samplesMeta " << q(njh::files::normalize(pars.samplesMeta));
 			}
+			//--opt=value, as a value starting with - (e.g. -markChimeras) would otherwise be read as another option
 			auto quoted = [](const std::string & args) { return "'" + njh::replaceString(args, "'", "'\\''") + "'"; };
 			if (!pars.contamCorrectionArgs.empty()) {
-				out << " --contamCorrectionArgs " << quoted(pars.contamCorrectionArgs);
+				out << " --contamCorrectionArgs=" << quoted(pars.contamCorrectionArgs);
 			}
 			if (!pars.clusteringArgs.empty()) {
-				out << " --clusteringArgs " << quoted(pars.clusteringArgs);
+				out << " --clusteringArgs=" << quoted(pars.clusteringArgs);
 			}
 			if (!pars.popClusteringArgs.empty()) {
-				out << " --popClusteringArgs " << quoted(pars.popClusteringArgs);
+				out << " --popClusteringArgs=" << quoted(pars.popClusteringArgs);
 			}
 			out << "\n";
 		}
