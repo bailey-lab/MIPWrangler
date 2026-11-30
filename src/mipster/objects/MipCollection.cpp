@@ -346,6 +346,17 @@ VecStr MipCollection::addSplitFamilies(const VecStr & families) const {
 	return ret;
 }
 
+VecStr MipCollection::removeSplitFamilies(const VecStr & families) const {
+	VecStr ret;
+	for (const auto & fam : families) {
+		const auto mipNames = getMipsForFamily(fam);
+		if (mipNames.empty() || !std::all_of(mipNames.begin(), mipNames.end(), [this](const std::string & mipName) { return isSplitTarget(mipName); })) {
+			ret.emplace_back(fam);
+		}
+	}
+	return ret;
+}
+
 
 VecStr MipCollection::getMipsForFamily(const std::string & family)const{
 	VecStr ret;

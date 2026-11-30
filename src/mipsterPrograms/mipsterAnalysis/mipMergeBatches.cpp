@@ -76,6 +76,22 @@ std::vector<bfs::path> filesEndingWith(const bfs::path & dir, const std::string 
 	return ret;
 }
 
+/**@brief throw if a mip family was run in more than one batch, since its rows would be in the final tables twice
+ */
+void checkFamiliesInOneBatch(const bfs::path & batchDir) {
+	std::map<std::string, std::string> batchOfFamily;
+	for (const auto & logFnp : filesEndingWith(batchDir, ".log.json")) {
+		const auto batchLog = njh::json::parseFile(logFnp.string());
+		for (const auto & fam : batchLog["families"]) {
+			auto inserted = batchOfFamily.emplace(fam.asString(), logFnp.filename().string());
+			if (!inserted.second) {
+				throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, mip family ", fam.asString(), " was run in both ",
+						inserted.first->second, " and ", logFnp.filename().string()) };
+			}
+		}
+	}
+}
+
 uint32_t toU32(const std::string & str) {
 	return static_cast<uint32_t>(std::llround(std::stod(str)));
 }
@@ -374,6 +390,7 @@ int mipsterAnalysisRunner::mipMergeBatches(const njh::progutils::CmdArgs & input
 	const auto contaminationFnps = filesEndingWith(batchDir, ".contamination.tsv.gz");
 	std::map<std::string, std::map<std::string, std::array<uint64_t, 2>>> contaminationRemoved;
 
+	checkFamiliesInOneBatch(batchDir);
 	Json::Value log;
 	log["command"] = inputCommands.commandLine_;
 	log["allInfoRows"] = njh::json::toJson(concatenateTables(filesEndingWith(batchDir, ".allInfo.tab.txt.gz"), allInfoOpts));

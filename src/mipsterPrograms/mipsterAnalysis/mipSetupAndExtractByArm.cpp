@@ -658,7 +658,8 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		scriptPars.scriptsDir = mipMaster.directoryMaster_.scriptsDir_;
 		scriptPars.numThreads = pars.numThreads;
 		scriptPars.samples = keys;
-		scriptPars.mipFamilies = mipMaster.getAllMipFamilies();
+		//a batch adds the split halves of its families itself, so they're left out here to stay in their parent's batch
+		scriptPars.mipFamilies = mipMaster.mips_->removeSplitFamilies(mipMaster.getAllMipFamilies());
 		scriptPars.familiesPerBatch = familiesPerBatch;
 		scriptPars.noContamCorrection = noContamCorrection;
 		scriptPars.allowableErrors = pars.allowableErrors;

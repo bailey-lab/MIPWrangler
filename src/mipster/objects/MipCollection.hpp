@@ -87,6 +87,8 @@ public:
 	[[nodiscard]] VecStr getExtractionMipTars() const;
 	//! the families plus the families of their split halves
 	[[nodiscard]] VecStr addSplitFamilies(const VecStr & families) const;
+	//! the families without the families of split halves, which go with their parent's family
+	[[nodiscard]] VecStr removeSplitFamilies(const VecStr & families) const;
 	[[nodiscard]] static std::string splitTargetName(const std::string & name, uint32_t readNum);
 	///@}
 
