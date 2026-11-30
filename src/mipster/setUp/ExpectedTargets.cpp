@@ -22,6 +22,8 @@
 //
 
 #include "ExpectedTargets.hpp"
+#include <atomic>
+#include <thread>
 #include "mipster/setUp/setUpUtils.hpp"
 #include "mipster/mipUtils/MipNameSorter.hpp"
 #include <SeekDeep/objects/TarAmpSetupUtils/PrimersAndMids.hpp>
@@ -223,17 +225,47 @@ uint32_t setOverlapStatusesInArmsTable(const bfs::path & armsFnp, const std::map
 	return setCount;
 }
 
+namespace {
+uint32_t longestOfFirstReads(const bfs::path & fastq, uint32_t readsPerFile) {
+	uint32_t ret = 0;
+	SeqInput reader(SeqIOOptions::genFastqInGz(fastq));
+	reader.openIn();
+	seqInfo seq;
+	uint32_t count = 0;
+	while (count < readsPerFile && reader.readNextRead(seq)) {
+		ret = std::max<uint32_t>(ret, len(seq));
+		++count;
+	}
+	return ret;
+}
+}  // namespace
+
 uint32_t measureReadLength(const std::vector<bfs::path> & fastqs, uint32_t readsPerFile) {
 	uint32_t ret = 0;
 	for (const auto & fastq : fastqs) {
-		SeqInput reader(SeqIOOptions::genFastqInGz(fastq));
-		reader.openIn();
-		seqInfo seq;
-		uint32_t count = 0;
-		while (count < readsPerFile && reader.readNextRead(seq)) {
-			ret = std::max<uint32_t>(ret, len(seq));
-			++count;
+		ret = std::max(ret, longestOfFirstReads(fastq, readsPerFile));
+	}
+	return ret;
+}
+
+std::map<uint32_t, std::vector<bfs::path>> measureReadLengths(const std::vector<bfs::path> & fastqs, uint32_t readsPerFile, uint32_t numThreads) {
+	std::vector<uint32_t> lengths(fastqs.size(), 0);
+	std::atomic<size_t> next { 0 };
+	auto measure = [&]() {
+		for (size_t pos = next++; pos < fastqs.size(); pos = next++) {
+			lengths[pos] = longestOfFirstReads(fastqs[pos], readsPerFile);
 		}
+	};
+	std::vector<std::thread> threads;
+	for (uint32_t t = 0; t < std::max<uint32_t>(1, numThreads); ++t) {
+		threads.emplace_back(measure);
+	}
+	for (auto & t : threads) {
+		t.join();
+	}
+	std::map<uint32_t, std::vector<bfs::path>> ret;
+	for (size_t pos = 0; pos < fastqs.size(); ++pos) {
+		ret[lengths[pos]].emplace_back(fastqs[pos]);
 	}
 	return ret;
 }

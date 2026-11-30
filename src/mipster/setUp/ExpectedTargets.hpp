@@ -83,6 +83,10 @@ uint32_t setOverlapStatusesInArmsTable(const bfs::path & armsFnp, const std::map
  */
 uint32_t measureReadLength(const std::vector<bfs::path> & fastqs, uint32_t readsPerFile = 1000);
 
+/**@brief The fastqs grouped by their read length, the longest of their first reads
+ */
+std::map<uint32_t, std::vector<bfs::path>> measureReadLengths(const std::vector<bfs::path> & fastqs, uint32_t readsPerFile = 1000, uint32_t numThreads = 1);
+
 std::string overlapStatusesStr(const std::vector<PairedReadProcessor::ReadPairOverLapStatus> & statuses);
 
 /**@brief The status for a name as PairedReadProcessor::getOverlapStatusStr writes it (case doesn't matter)

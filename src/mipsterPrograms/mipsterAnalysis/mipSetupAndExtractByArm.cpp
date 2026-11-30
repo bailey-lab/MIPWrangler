@@ -444,7 +444,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(expectedPars.extractPars_.pars.primaryGenome_, "--primaryGenome", "With --genomeDir, the primary genome");
 	setUp.setOption(expectedPars.extractPars_.selectedGenomesStr, "--selectedGenomes", "With --genomeDir, the genomes to use, separated by commas, all fastas in --genomeDir by default");
 	setUp.setOption(overwriteOverlapStatuses, "--overwriteOverlapStatuses", "With --genomeDir, replace overlap statuses already in the arms table, otherwise only empty or NA cells are filled");
-	setUp.setOption(readLength, "--readLength", "With --genomeDir, the read length, measured from the fastqs by default");
+	setUp.setOption(readLength, "--readLength", "The read length, for --genomeDir and the R1/R2 halves of mips that can't be stitched; measured from the fastqs by default (the shortest if they differ, with a warning)");
 	setUp.setOption(readTrim, "--readTrim", "With --genomeDir, bases trimmed off the end of each read before stitching (mipProcessSample --r1Trim/--r2Trim)");
 	bool useBowtie2 = false;
 	setUp.setOption(useBowtie2, "--useBowtie2", "With --genomeDir, find the arms with bowtie2 instead of blastn (blastn, the default, needs <genome>_blastdb databases next to the genomes and is much faster)");
@@ -571,22 +571,40 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		}
 	}
 
+	//the read length decides which mips can be stitched and how the R1/R2 halves of the ones that can't are cut, the same for every sample;
+	//a mix of read lengths means sets sequenced differently, which should be separate projects
+	uint32_t rawReadLength = readLength;
+	{
+		std::vector<bfs::path> fastqs;
+		for (const auto & samp : keys) {
+			for (const auto & f : readPairs.at(samp)) {
+				fastqs.emplace_back(f);
+			}
+		}
+		auto byLength = measureReadLengths(fastqs, 1000, pars.numThreads);
+		byLength.erase(0);
+		if (byLength.size() > 1) {
+			std::cerr << "Warning: the fastqs have a mix of read lengths:" << std::endl;
+			for (const auto & lenFiles : byLength) {
+				VecStr names;
+				for (const auto & f : lenFiles.second) {
+					names.emplace_back(f.filename().string());
+				}
+				njh::sort(names);
+				std::cerr << "  " << lenFiles.first << " bp: " << names.size() << " fastqs ("
+						<< njh::conToStr(VecStr(names.begin(), names.begin() + std::min<size_t>(3, names.size())), ", ") << (names.size() > 3 ? ", ..." : "") << ")" << std::endl;
+			}
+			std::cerr << "The read length decides which mips can be stitched and how the halves of the ones that can't are cut, "
+					<< "so sets sequenced with different read lengths should be analysed separately as different projects. Here the shortest reads are used." << std::endl;
+		}
+		if (0 == rawReadLength && !byLength.empty()) {
+			rawReadLength = byLength.begin()->first;
+		}
+	}
+
 	//expected read pair overlaps from the mips' captures in the genomes
 	if (!expectedPars.extractPars_.pars.genomeDir_.empty()) {
 		try {
-			uint32_t rawReadLength = readLength;
-			if (0 == rawReadLength) {
-				std::vector<bfs::path> fastqs;
-				for (const auto & samp : keys) {
-					for (const auto & f : readPairs.at(samp)) {
-						fastqs.emplace_back(f);
-					}
-					if (fastqs.size() >= 10) {
-						break;
-					}
-				}
-				rawReadLength = measureReadLength(fastqs);
-			}
 			expectedPars.readLength_ = rawReadLength > readTrim ? rawReadLength - readTrim : 0;
 			expectedPars.outDir_ = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "expectedTargets");
 			expectedPars.extractPars_.pars.numThreads_ = pars.numThreads;
@@ -610,19 +628,6 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	mipMaster.mips_->setAllWiggleRoomInArm(pars.wiggleRoom);
 	std::string splitArgs;
 	if (!mipMaster.mips_->splitTargetsOf_.empty()) {
-		uint32_t rawReadLength = readLength;
-		if (0 == rawReadLength) {
-			std::vector<bfs::path> fastqs;
-			for (const auto & samp : keys) {
-				for (const auto & f : readPairs.at(samp)) {
-					fastqs.emplace_back(f);
-				}
-				if (fastqs.size() >= 10) {
-					break;
-				}
-			}
-			rawReadLength = measureReadLength(fastqs);
-		}
 		const uint32_t splitReadLength = rawReadLength > readTrim ? rawReadLength - readTrim : rawReadLength;
 		splitArgs = njh::pasteAsStr("--splitReadLength ", splitReadLength);
 		std::cout << mipMaster.mips_->splitTargetsOf_.size() << " mips can't be stitched (NoOverlap) and are analysed as R1 and R2 halves cut to "
