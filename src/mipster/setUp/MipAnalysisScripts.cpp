@@ -160,6 +160,7 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 	const auto batchesDir = njh::files::make_path(masterDir, "popClusteringBatches");
 	const auto batchListsDir = njh::files::make_path(scriptsDir, "familyBatches");
 	const auto finalDir = njh::files::make_path(masterDir, "finalResults");
+	const auto splitCutsDir = njh::files::make_path(resources, "splitCuts");
 	auto q = [](const bfs::path & p) { return njh::pasteAsStr("\"", p.string(), "\""); };
 	njh::files::makeDirP(njh::files::MkdirPar(batchListsDir));
 	// stage 1, one command per sample
@@ -173,6 +174,9 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 					<< " --allowableErrors " << pars.allowableErrors
 					<< " --wiggleRoom " << pars.wiggleRoom
 					<< " --minCaptureLength " << pars.minCaptureLength;
+			if (pars.autoSplitCuts) {
+				out << " --splitCutLengths " << q(njh::files::make_path(splitCutsDir, "splitCutLengths.tsv"));
+			}
 			//without contamination correction (the one step that needs every sample) each sample is clustered here
 			if (pars.noContamCorrection) {
 				out << " --clusterSamples";
@@ -226,6 +230,9 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 	}
 	std::stringstream run;
 	run << "# Runs the slim MIPWrangler analysis and stops at the first failure.\n";
+	if (pars.autoSplitCuts) {
+		run << "# 0) mipSplitCutLengths: one cut for each R1/R2 half of the mips that aren't stitched, from all samples -> resources/splitCuts/\n";
+	}
 	run << "# 1) mipProcessSample for each sample (in parallel) -> perSample/\n";
 	run << "# 2) mipPopulationClusteringBatch for each batch of mip families (one batch at a time, each with all threads) -> popClusteringBatches/\n";
 	run << "# 3) mipMergeBatches -> finalResults/ (allInfo.tab.txt.gz, sampleClusters.tab.txt.gz, targetStats.tsv.gz, sampleStats.tsv.gz, PMO.json.gz)\n";
@@ -242,6 +249,20 @@ void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars) {
 	run << "mkdir -p " << q(njh::files::make_path(masterDir, "logs", "processSample")) << " " << q(njh::files::make_path(masterDir, "logs", "popClusteringBatches"))
 			<< " " << q(perSampleDir) << " " << q(batchesDir) << "\n";
 	run << "set +e\n";
+	if (pars.autoSplitCuts) {
+		run << pars.program << " mipSplitCutLengths --mipArmsFilename " << q(njh::files::make_path(resources, "mip_arm_id.tab.txt"))
+				<< " --sampleInputFiles " << q(njh::files::make_path(resources, "sampleInputFiles.tab.txt"))
+				<< " --outDir " << q(splitCutsDir)
+				<< " --allowableErrors " << pars.allowableErrors
+				<< " --wiggleRoom " << pars.wiggleRoom
+				<< " --minCaptureLength " << pars.minCaptureLength;
+		if (0 != pars.splitReadLength) {
+			run << " --splitReadLength " << pars.splitReadLength;
+		}
+		run << " --numThreads ${NUMTHREADS} --overWrite"
+				<< (pars.splitCutArgs.empty() ? std::string("") : " " + pars.splitCutArgs) << "\n";
+		run << "checkStep $? \"mipSplitCutLengths\"\n";
+	}
 	run << pars.program << " runMultipleCommands --cmdFile \"${SCRIPTS}/processSampleCmds.txt\" --numThreads ${NUMTHREADS} --raw --logDir " << q(njh::files::make_path(masterDir, "logs", "processSample")) << "\n";
 	run << "checkStep $? \"mipProcessSample\"\n";
 	run << pars.program << " runMultipleCommands --cmdFile \"${SCRIPTS}/popClusteringBatchCmds.txt\" --numThreads 1 --raw --logDir " << q(njh::files::make_path(masterDir, "logs", "popClusteringBatches")) << "\n";

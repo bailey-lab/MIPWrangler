@@ -25,8 +25,14 @@
 
 namespace njhseq {
 
-ArmDimerDetector::ArmDimerDetector(const MipCollection & mips, const VecStr & targets, uint32_t maxInsert, uint32_t allowableErrors) :
-		maxInsert_(maxInsert), allowableErrors_(allowableErrors) {
+ArmDimerDetector::ArmDimerDetector(const MipCollection & mips, const VecStr & targets, uint32_t maxInsert, uint32_t allowableErrors, uint32_t maxOverlap) :
+		maxInsert_(maxInsert), allowableErrors_(allowableErrors), maxOverlap_(maxOverlap) {
+	for (int32_t offset = 0; offset <= static_cast<int32_t>(maxInsert_); ++offset) {
+		offsets_.emplace_back(offset);
+	}
+	for (int32_t offset = -1; offset >= -static_cast<int32_t>(maxOverlap_); --offset) {
+		offsets_.emplace_back(offset);
+	}
 	for (const auto & target : targets) {
 		const auto & mip = mips.mips_.at(target);
 		const auto & arm = mip.ligationArm_;
@@ -91,13 +97,25 @@ bool ArmDimerDetector::mateEndsInLigArm(const Mip & mip, const PairedRead & seq)
 bool ArmDimerDetector::mateIsDimer(const Mip & extMip, const Mip & ligMip, const PairedRead & seq) const {
 	const auto & mate = seq.mateSeqBase_.seq_;
 	const auto & extMotObj = extMip.extentionArmMotObj_;
+	const auto & extArm = extMip.extentionArm_;
+	const bool plainExtArm = extArm.size() == extMotObj.size() && std::string::npos == extArm.find_first_of("[]{}.");
+	const int64_t extSize = static_cast<int64_t>(extMotObj.size());
 	for (const auto & ligPos : ligMip.getPossibleLigArmPos(seq.mateSeqBase_)) {
-		for (uint32_t insert = 0; insert <= maxInsert_; ++insert) {
-			if (ligPos.pos_ < insert + extMotObj.size()) {
-				break;
+		for (const int32_t offset : offsets_) {
+			const int64_t start = static_cast<int64_t>(ligPos.pos_) - offset - extSize;
+			if (start < 0) {
+				continue;
 			}
-			const size_t start = ligPos.pos_ - insert - extMotObj.size();
-			const auto score = extMotObj.scoreMotif(mate.begin() + start, mate.begin() + start + extMotObj.size());
+			if (offset < 0) {
+				//overlapping arms: only the part of the extension arm before the ligation arm is there
+				const uint32_t overlap = static_cast<uint32_t>(-offset);
+				if (plainExtArm && overlap < extArm.size() &&
+						plainArmAt(extArm.substr(0, extArm.size() - overlap), mate, start, errorsFor(extMip))) {
+					return true;
+				}
+				continue;
+			}
+			const auto score = extMotObj.scoreMotif(mate.begin() + start, mate.begin() + start + extSize);
 			if (score + errorsFor(extMip) >= extMotObj.size()) {
 				return true;
 			}
@@ -116,13 +134,17 @@ ArmDimerDetector::Result ArmDimerDetector::detect(const PairedRead & seq, const 
 		extArmPos = extPositions.front().pos_;
 	}
 	const auto & r1 = seq.seqBase_.seq_;
-	const size_t armEnd = extArmPos + extMip.extentionArmMotObj_.size();
+	const int64_t armEnd = static_cast<int64_t>(extArmPos + extMip.extentionArmMotObj_.size());
 	//most reads aren't dimers, so the same mip check runs on every read: a plain arm is compared base by base with an early stop
 	const auto & ligArm = extMip.ligationArm_;
 	const bool plainLigArm = ligArm.size() == extMip.ligationArmMotObj_.size() && std::string::npos == ligArm.find_first_of("[]{}.");
 	const uint32_t maxMismatches = errorsFor(extMip);
-	for (uint32_t insert = 0; insert <= maxInsert_; ++insert) {
-		const bool armHere = plainLigArm ? plainArmAt(ligArm, r1, armEnd + insert, maxMismatches) : ligArmAt(extMip, r1, armEnd + insert);
+	for (const int32_t insert : offsets_) {
+		if (armEnd + insert < static_cast<int64_t>(extArmPos)) {
+			break;
+		}
+		const size_t ligStart = armEnd + insert;
+		const bool armHere = plainLigArm ? plainArmAt(ligArm, r1, ligStart, maxMismatches) : ligArmAt(extMip, r1, ligStart);
 		if (armHere) {
 			if (mateIsDimer(extMip, extMip, seq)) {
 				ret.ligationArmMip_ = extMip.name_;
@@ -134,7 +156,7 @@ ArmDimerDetector::Result ArmDimerDetector::detect(const PairedRead & seq, const 
 	}
 	//another mip's ligation arm, only counted when R2 agrees
 	std::optional<bool> mateIsExtMip;
-	const auto otherMipDimer = [&](const Mip & candidate, uint32_t insert) {
+	const auto otherMipDimer = [&](const Mip & candidate, int32_t insert) {
 		if (candidate.name_ == extMip.name_ || !ligArmAt(candidate, r1, armEnd + insert)) {
 			return false;
 		}
@@ -143,7 +165,10 @@ ArmDimerDetector::Result ArmDimerDetector::detect(const PairedRead & seq, const 
 		}
 		return !*mateIsExtMip && mateIsDimer(extMip, candidate, seq);
 	};
-	for (uint32_t insert = 0; insert <= maxInsert_; ++insert) {
+	for (const int32_t insert : offsets_) {
+		if (armEnd + insert < static_cast<int64_t>(extArmPos)) {
+			break;
+		}
 		for (const uint32_t offset : { 0U, kLen_ }) {
 			uint32_t code = 0;
 			if (!encode(r1, armEnd + insert + offset, code)) {

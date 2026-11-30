@@ -419,6 +419,10 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(pipeline, "--pipeline", "Which pipeline to write scripts for: legacy (scripts/run_restOfAnalysis.sh, a directory per sample and mip) or slim (scripts/runAnalysis.sh, a few files per sample and a PMO)");
 	setUp.setOption(familiesPerBatch, "--familiesPerBatch", "For the slim pipeline, the number of mip families population clustered together in a batch");
 	setUp.setOption(processSampleArgs, "--processSampleArgs", "For the slim pipeline, extra arguments for mipProcessSample");
+	bool noAutoSplitCuts = false;
+	std::string splitCutArgs;
+	setUp.setOption(noAutoSplitCuts, "--noAutoSplitCuts", "For the slim pipeline, don't pick the cut of each R1/R2 half from the reads (mipSplitCutLengths); halves without split_r1_length/split_r2_length in the arms table are cut to the read length");
+	setUp.setOption(splitCutArgs, "--splitCutArgs", "For the slim pipeline, extra arguments for mipSplitCutLengths (e.g. --minHalfPass 0.8); give it quality options given in --processSampleArgs too");
 	if ("legacy" != pipeline && "slim" != pipeline) {
 		setUp.failed_ = true;
 		setUp.addWarning("--pipeline should be legacy or slim, not " + pipeline);
@@ -627,11 +631,22 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	mipMaster.mips_->setAllMinCaptureLength(pars.minCaptureLength);
 	mipMaster.mips_->setAllWiggleRoomInArm(pars.wiggleRoom);
 	std::string splitArgs;
+	uint32_t splitReadLength = 0;
+	bool autoSplitCuts = false;
 	if (!mipMaster.mips_->splitTargetsOf_.empty()) {
-		const uint32_t splitReadLength = rawReadLength > readTrim ? rawReadLength - readTrim : rawReadLength;
+		splitReadLength = rawReadLength > readTrim ? rawReadLength - readTrim : rawReadLength;
 		splitArgs = njh::pasteAsStr("--splitReadLength ", splitReadLength);
-		std::cout << mipMaster.mips_->splitTargetsOf_.size() << " mips can't be stitched (NoOverlap) and are analysed as R1 and R2 halves cut to "
-				<< splitReadLength << " bases" << std::endl;
+		//halves whose cut isn't fixed in the arms table
+		uint32_t unfixed = 0;
+		for (const auto & parent : mipMaster.mips_->splitTargetsOf_) {
+			const auto & mip = mipMaster.mips_->mips_.at(parent.first);
+			unfixed += (0 == mip.splitR1Length_ ? 1 : 0) + (0 == mip.splitR2Length_ ? 1 : 0);
+		}
+		autoSplitCuts = "slim" == pipeline && !noAutoSplitCuts && unfixed > 0;
+		std::cout << mipMaster.mips_->splitTargetsOf_.size() << " mips can't be stitched (NoOverlap) and are analysed as R1 and R2 halves, "
+				<< 2 * mipMaster.mips_->splitTargetsOf_.size() - unfixed << " halves with a cut in the arms table, the rest "
+				<< (autoSplitCuts ? njh::pasteAsStr("cut where enough reads pass quality (mipSplitCutLengths in runAnalysis.sh, at most ", splitReadLength, " bases)")
+						: njh::pasteAsStr("cut to ", splitReadLength, " bases")) << std::endl;
 	}
 
 	Json::Value logs;
@@ -683,6 +698,9 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 			}
 		}
 		scriptPars.processSampleArgs = njh::conToStr(extraArgs, " ");
+		scriptPars.autoSplitCuts = autoSplitCuts;
+		scriptPars.splitReadLength = splitReadLength;
+		scriptPars.splitCutArgs = splitCutArgs;
 		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
 		scriptPars.clusteringArgs = clusteringArgs;
 		scriptPars.popClusteringArgs = popClusteringArgs;
@@ -756,6 +774,7 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 	setUp.setOption(pars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
 	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
 	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
+	setUp.setOption(pars.armDimerMaxOverlap, "--armDimerMaxOverlap", "The most bases a ligation arm can start before the end of the extension arm (the arms overlap) for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setUp.setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
 	setUp.setOption(pars.seqOutCacheLimit_, "--seqOutCacheLimit", "Seq Out Cache Limit when extracting");
@@ -960,6 +979,7 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 	setUp.setOption(pars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
 	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
 	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
+	setUp.setOption(pars.armDimerMaxOverlap, "--armDimerMaxOverlap", "The most bases a ligation arm can start before the end of the extension arm (the arms overlap) for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setUp.setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
 	setUp.setOption(pars.seqOutCacheLimit_, "--seqOutCacheLimit", "Seq Out Cache Limit when extracting");

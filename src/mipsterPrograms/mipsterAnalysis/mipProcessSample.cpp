@@ -26,6 +26,7 @@
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
 #include "MipStepArgs.hpp"
+#include "mipster/setUp/SampleFastqs.hpp"
 #include <njhcpp/IO/BlockGzip.hpp>
 
 namespace njhseq {
@@ -48,55 +49,13 @@ public:
 	}
 };
 
-/**@brief pair a sample's fastqs by their _R1_/_R2_ names
- */
-std::vector<SeqIOOptions> pairSampleFiles(const VecStr & files, VecStr & warnings) {
-	static const std::regex r1_pattern { R"((.*)_R1_(.*)\.fastq\.gz$)" };
-	static const std::regex r2_pattern { R"((.*)_R2_(.*)\.fastq\.gz$)" };
-	std::map<std::string, std::pair<bfs::path, bfs::path>> pairs;
-	for (const auto & f : files) {
-		bfs::path fnp(f);
-		const auto fileName = fnp.filename().string();
-		if (!bfs::exists(fnp)) {
-			throw std::runtime_error { njh::pasteAsStr("error, input file ", fnp, " doesn't exist") };
-		}
-		if (0 == bfs::file_size(fnp)) {
-			warnings.emplace_back(njh::pasteAsStr("skipping empty file ", fnp));
-			continue;
-		}
-		std::smatch m1, m2;
-		const bool isR1 = std::regex_match(fileName, m1, r1_pattern);
-		const bool isR2 = std::regex_match(fileName, m2, r2_pattern);
-		if (isR1 == isR2) {
-			throw std::runtime_error { njh::pasteAsStr("error, ", fileName, " needs to match exactly one of the *_R1_*.fastq.gz or *_R2_*.fastq.gz patterns") };
-		}
-		const auto & m = isR1 ? m1 : m2;
-		auto & slot = isR1 ? pairs[njh::pasteAsStr(m[1], m[2])].first : pairs[njh::pasteAsStr(m[1], m[2])].second;
-		if (!slot.empty()) {
-			throw std::runtime_error { njh::pasteAsStr("error, two files for the same read in a pair: ", slot, " and ", fnp) };
-		}
-		slot = fnp;
-	}
-	std::vector<SeqIOOptions> ret;
-	for (const auto & p : pairs) {
-		if (p.second.first.empty() || p.second.second.empty()) {
-			warnings.emplace_back(njh::pasteAsStr("skipping ", p.second.first.empty() ? p.second.second : p.second.first, ", its mate is missing or empty"));
-			continue;
-		}
-		ret.emplace_back(SeqIOOptions::genPairedInGz(p.second.first, p.second.second));
-		ret.back().outFormat_ = SeqIOOptions::outFormats::FASTQPAIREDGZ;
-		ret.back().out_.outExtention_ = "_R1.fastq.gz";
-		ret.back().revComplMate_ = true;
-	}
-	return ret;
-}
-
 }  // namespace
 
 int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inputCommands) {
 	std::string sample;
 	VecStr inputFiles;
 	bfs::path sampleInputFiles = "";
+	bfs::path splitCutLengths = "";
 	bfs::path outDir = "./";
 	bool overWrite = false;
 	int32_t stitchMatchScore = 2;
@@ -140,9 +99,11 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(exPars.wiggleRoom, "--wiggleRoom", "Amount of bases the arms can be shifted from their expected position");
 	setUp.setOption(exPars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, can be set for each mip individually in the mip table");
 	setUp.setOption(exPars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(splitCutLengths, "--splitCutLengths", "Table of the cut for each R1/R2 half (mip_id, r1Cut, r2Cut; splitCutLengths.tsv from mipSplitCutLengths), for the halves without split_r1_length/split_r2_length in the arms table; the rest use --splitReadLength");
 	setUp.setOption(exPars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
 	setUp.setOption(exPars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
 	setUp.setOption(exPars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
+	setUp.setOption(exPars.armDimerMaxOverlap, "--armDimerMaxOverlap", "The most bases a ligation arm can start before the end of the extension arm (the arms overlap) for a pair to count as an arm dimer");
 	setUp.setOption(exPars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");
 	setUp.setOption(exPars.processPairPars_.r2Trim_, "--r2Trim", "Number of Bases to trim off at the end of the r2 read");
 	//barcode correction options, the same as mipBarcodeCorrectionMultiple
@@ -204,6 +165,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	MipCollection mips(exPars.mipArmsFileName, exPars.allowableErrors);
 	mips.setAllMinCaptureLength(exPars.minCaptureLength);
 	mips.setAllWiggleRoomInArm(exPars.wiggleRoom);
+	if (!splitCutLengths.empty()) {
+		mips.setSplitCutLengths(splitCutLengths);
+	}
 	auto allMipTargets = mips.getMipTars();
 	MipNameSorter::sort(allMipTargets);
 	auto allMipFamilies = mips.getMipFamilies();
@@ -378,7 +342,19 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		log["downSampleSeed"] = njh::json::toJson(barPars.seed_);
 		log["armDimerCheck"] = !exPars.noArmDimerCheck;
 		log["armDimerMaxInsert"] = njh::json::toJson(exPars.armDimerMaxInsert);
+		log["armDimerMaxOverlap"] = njh::json::toJson(exPars.armDimerMaxOverlap);
 		log["armDimerAllowableErrors"] = njh::json::toJson(exPars.armDimerAllowableErrors);
+		if (!mips.splitTargetsOf_.empty()) {
+			//the read bases each R1/R2 half was cut to
+			Json::Value cuts;
+			for (const auto & parent : mips.splitTargetsOf_) {
+				const auto & mip = mips.mips_.at(parent.first);
+				cuts[parent.first]["r1Cut"] = mip.splitCut(1, exPars.splitReadLength);
+				cuts[parent.first]["r2Cut"] = mip.splitCut(2, exPars.splitReadLength);
+			}
+			log["splitCuts"] = cuts;
+			log["splitCutLengths"] = splitCutLengths.string();
+		}
 		log["extractionSecs"] = extractionTime;
 		log["barcodeCorrectionSecs"] = barcodeTime;
 		log["clusterSamples"] = clusterSamples;

@@ -85,6 +85,11 @@ public:
 	[[nodiscard]] bool hasSplitTargets(const std::string & mipTar) const;
 	//! all targets but the split halves, the ones reads are assigned to
 	[[nodiscard]] VecStr getExtractionMipTars() const;
+	/**@brief Set the halves' cut lengths from a table (mip_id, r1Cut, r2Cut; the splitCutLengths.tsv of mipSplitCutLengths)
+	 * for the mips that don't have them in the arms table; rows for mips that aren't split are skipped
+	 * @return the number of cuts set
+	 */
+	uint32_t setSplitCutLengths(const bfs::path & cutsFnp);
 	//! the families plus the families of their split halves
 	[[nodiscard]] VecStr addSplitFamilies(const VecStr & families) const;
 	//! the families without the families of split halves, which go with their parent's family

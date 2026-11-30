@@ -225,6 +225,22 @@ MipCollection::MipCollection(const bfs::path & mipArmIdFile,
 					njh::StrToNumConverter::stoToNum<uint32_t>(
 							row[mipInfo.getColPos("min_capture_length")]));
 		}
+		//fixed cut lengths for the R1/R2 halves of a mip that isn't stitched, an empty or NA cell keeps the run's default
+		for (const auto & colMember : std::vector<std::pair<std::string, uint32_t Mip::*>>{
+				{ "split_r1_length", &Mip::splitR1Length_ }, { "split_r2_length", &Mip::splitR2Length_ } }) {
+			if (!mipInfo.containsColumn(colMember.first)) {
+				continue;
+			}
+			const auto & cell = row[mipInfo.getColPos(colMember.first)];
+			if (cell.empty() || "na" == njh::strToLowerRet(cell)) {
+				continue;
+			}
+			if (!std::all_of(cell.begin(), cell.end(), ::isdigit) || 0 == njh::StrToNumConverter::stoToNum<uint32_t>(cell)) {
+				throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", colMember.first, " for ", currentMipName,
+						" should be a positive whole number (read bases, barcode and arm included) or empty, not ", cell) };
+			}
+			mips_[currentMipName].*(colMember.second) = njh::StrToNumConverter::stoToNum<uint32_t>(cell);
+		}
 		const auto overlapStatusesCell = hasOverlapStatusesCol ? njh::strToLowerRet(row[mipInfo.getColPos("pairOverlapStatusesAllowed")]) : std::string("");
 		//an empty or NA cell keeps the default (r1endsinr2)
 		if (hasOverlapStatusesCol && !overlapStatusesCell.empty() && "na" != overlapStatusesCell) {
@@ -312,6 +328,35 @@ bool MipCollection::isSplitTarget(const std::string & mipTar) const {
 
 bool MipCollection::hasSplitTargets(const std::string & mipTar) const {
 	return splitTargetsOf_.end() != splitTargetsOf_.find(mipTar);
+}
+
+uint32_t MipCollection::setSplitCutLengths(const bfs::path & cutsFnp) {
+	table cuts(cutsFnp, "\t", true);
+	cuts.checkForColumnsThrow(VecStr { "mip_id", "r1Cut", "r2Cut" }, njh::pasteAsStr(__PRETTY_FUNCTION__, ", for ", cutsFnp));
+	uint32_t set = 0;
+	for (const auto & row : cuts) {
+		const auto & mipName = row[cuts.getColPos("mip_id")];
+		if (!njh::in(mipName, mips_)) {
+			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, ", mipName, " in ", cutsFnp, " isn't in the arms table ", mipArmIdFnp_) };
+		}
+		auto search = splitTargetsOf_.find(mipName);
+		if (splitTargetsOf_.end() == search) {
+			continue;
+		}
+		for (const auto & colMember : std::vector<std::pair<std::string, uint32_t Mip::*>>{
+				{ "r1Cut", &Mip::splitR1Length_ }, { "r2Cut", &Mip::splitR2Length_ } }) {
+			const auto cut = njh::StrToNumConverter::stoToNum<uint32_t>(row[cuts.getColPos(colMember.first)]);
+			//a cut from the arms table stays
+			if (0 == cut || 0 != mips_.at(mipName).*(colMember.second)) {
+				continue;
+			}
+			for (const auto & name : { mipName, search->second.first, search->second.second }) {
+				mips_.at(name).*(colMember.second) = cut;
+			}
+			++set;
+		}
+	}
+	return set;
 }
 
 VecStr MipCollection::getExtractionMipTars() const {
@@ -467,10 +512,13 @@ bool MipCollection::hasMipTarget(const std::string & mipTar) const {
 void MipCollection::writeMipArmsFile(const OutOptions & outOpts) const {
 	OutputStream out(outOpts	);
 	bool writeMinCaptureLength = true;
+	bool writeSplitLengths = false;
 	for(const auto & mip : mips_) {
 		if(std::numeric_limits<uint32_t>::max() == mip.second.min_capture_length_) {
 			writeMinCaptureLength = false;
-			break;
+		}
+		if (0 != mip.second.splitR1Length_ || 0 != mip.second.splitR2Length_) {
+			writeSplitLengths = true;
 		}
 	}
 	out << "mip_id"
@@ -484,6 +532,9 @@ void MipCollection::writeMipArmsFile(const OutOptions & outOpts) const {
 	<< "\t" << "pairOverlapStatusesAllowed";
 	if(writeMinCaptureLength) {
 		out << "\t" << "min_capture_length";
+	}
+	if (writeSplitLengths) {
+		out << "\t" << "split_r1_length" << "\t" << "split_r2_length";
 	}
 	out << std::endl;
 	auto mipNames = getExtractionMipTars();
@@ -508,6 +559,10 @@ void MipCollection::writeMipArmsFile(const OutOptions & outOpts) const {
 				<< "\t" << njh::conToStr(overlaps, ",");
 		if (writeMinCaptureLength) {
 			out << "\t" << mip.second.min_capture_length_;
+		}
+		if (writeSplitLengths) {
+			auto cell = [](uint32_t cut) { return 0 == cut ? std::string("") : estd::to_string(cut); };
+			out << "\t" << cell(mip.second.splitR1Length_) << "\t" << cell(mip.second.splitR2Length_);
 		}
 		out << std::endl;
 	}

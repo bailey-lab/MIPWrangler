@@ -38,6 +38,84 @@ MipExtractor::MipExtractor(){};
 MipExtractor::MipExtractor(bool verbose): verbose_(verbose){};
 
 
+MipExtractor::SplitHalfLayout MipExtractor::splitHalfLayout(const PairedRead & seq, const Mip & parent) {
+	SplitHalfLayout ret;
+	const auto extPositions = parent.getPossibleExtArmPos(seq.seqBase_);
+	if (extPositions.empty()) {
+		return ret;
+	}
+	const auto ligPositions = parent.getPossibleLigArmPos(seq.mateSeqBase_);
+	if (ligPositions.empty()) {
+		return ret;
+	}
+	ret.found_ = true;
+	ret.armEnd_ = extPositions.front().pos_ + parent.extentionArmMotObj_.size();
+	ret.ligStart_ = ligPositions.front().pos_;
+	ret.ligEnd_ = std::min<size_t>(len(seq.mateSeqBase_), ret.ligStart_ + parent.ligationArmMotObj_.size() + parent.ligBarcodeLen_);
+	return ret;
+}
+
+bool MipExtractor::splitHalfPart(const PairedRead & seq, const Mip & parent, const SplitHalfLayout & layout,
+		uint32_t readNum, uint32_t cut, size_t & partStart, size_t & partLen) {
+	const uint32_t usedByArms = 1 == readNum ? parent.extBarcodeLen_ + parent.extentionArmMotObj_.size() : parent.ligBarcodeLen_ + parent.ligationArmMotObj_.size();
+	partLen = cut > usedByArms ? cut - usedByArms : 0;
+	const bool longEnough = 1 == readNum ? layout.armEnd_ + partLen <= len(seq.seqBase_) : partLen <= layout.ligStart_;
+	if (0 == partLen || !longEnough) {
+		return false;
+	}
+	partStart = 1 == readNum ? layout.armEnd_ : layout.ligStart_ - partLen;
+	return true;
+}
+
+void MipExtractor::findPossibleArms(const PairedRead & seq, const std::vector<const Mip *> & targetMips,
+		PossibleArms & possibleArms, PossibleExtArms & possibleExtArms) {
+	possibleArms.clear();
+	possibleExtArms.clear();
+	for (const auto * mipPtr : targetMips) {
+		const auto & mip = *mipPtr;
+		if (!mip.hasPossibleExtArm(seq.seqBase_.seq_)) {
+			continue;
+		}
+		auto armPosMotif = mip.getPossibleExtArmPos(seq.seqBase_);
+		if (!armPosMotif.empty()) {
+			possibleExtArms.emplace(mip.name_, armPosMotif);
+			auto ligArmPosMotif = mip.getPossibleLigArmPos(seq.mateSeqBase_);
+			if(!ligArmPosMotif.empty()){
+				possibleArms.emplace(mip.name_, std::make_pair(armPosMotif, ligArmPosMotif));
+			}
+		}
+	}
+}
+
+std::pair<uint32_t, uint32_t> MipExtractor::bestArmScores(const PossibleArms::mapped_type & possible) {
+	uint32_t bestExtScore = 0;
+	uint32_t bestLigScore = 0;
+	for(const auto & ext : possible.first){
+		bestExtScore = std::max(bestExtScore, ext.score_);
+	}
+	for(const auto & lig : possible.second){
+		bestLigScore = std::max(bestLigScore, lig.score_);
+	}
+	return std::make_pair(bestExtScore, bestLigScore);
+}
+
+VecStr MipExtractor::bestArmMatches(const PossibleArms & possibleArms) {
+	uint32_t bestScore = 0;
+	VecStr bestMips;
+	for(const auto & possible : possibleArms){
+		auto scores = bestArmScores(possible.second);
+		uint32_t currentScore = scores.first + scores.second;
+		if (currentScore > bestScore) {
+			bestScore = currentScore;
+			bestMips.clear();
+			bestMips.emplace_back(possible.first);
+		} else if (0 != currentScore && currentScore == bestScore) {
+			bestMips.emplace_back(possible.first);
+		}
+	}
+	return bestMips;
+}
+
 namespace {
 
 /**@brief stitch a pair that was assigned to mip and run the quality checks on the stitched read
@@ -110,23 +188,20 @@ SplitHalf makeSplitHalf(const PairedRead & seq, const Mip & parent, const Mip & 
 	SplitHalf ret;
 	const auto & r1 = seq.seqBase_;
 	const auto & mate = seq.mateSeqBase_;
-	const auto extPositions = parent.getPossibleExtArmPos(r1);
-	const auto ligPositions = parent.getPossibleLigArmPos(mate);
-	if (extPositions.empty() || ligPositions.empty()) {
+	const auto layout = MipExtractor::splitHalfLayout(seq, parent);
+	if (!layout.found_) {
 		ret.eCase_ = SinlgeMipExtractInfo::extractCase::BADREVERSE;
 		return ret;
 	}
-	const size_t armEnd = extPositions.front().pos_ + parent.extentionArmMotObj_.size();
-	const size_t ligStart = ligPositions.front().pos_;
-	const size_t ligEnd = std::min<size_t>(len(mate), ligStart + parent.ligationArmMotObj_.size() + parent.ligBarcodeLen_);
-	const uint32_t usedByArms = 1 == readNum ? parent.extBarcodeLen_ + parent.extentionArmMotObj_.size() : parent.ligBarcodeLen_ + parent.ligationArmMotObj_.size();
-	const size_t partLen = splitReadLength > usedByArms ? splitReadLength - usedByArms : 0;
-	const bool longEnough = 1 == readNum ? armEnd + partLen <= len(r1) : partLen <= ligStart;
-	if (0 == partLen || !longEnough) {
+	size_t partStart = 0;
+	size_t partLen = 0;
+	if (!MipExtractor::splitHalfPart(seq, parent, layout, readNum, parent.splitCut(readNum, splitReadLength), partStart, partLen)) {
 		ret.eCase_ = SinlgeMipExtractInfo::extractCase::MINLENBAD;
 		return ret;
 	}
-	const size_t partStart = 1 == readNum ? armEnd : ligStart - partLen;
+	const size_t armEnd = layout.armEnd_;
+	const size_t ligStart = layout.ligStart_;
+	const size_t ligEnd = layout.ligEnd_;
 	const auto & partSource = 1 == readNum ? r1 : mate;
 	std::string bases = r1.seq_.substr(0, armEnd) + partSource.seq_.substr(partStart, partLen) + mate.seq_.substr(ligStart, ligEnd - ligStart);
 	std::vector<uint8_t> quals(r1.qual_.begin(), r1.qual_.begin() + armEnd);
@@ -268,7 +343,7 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 	}
 	std::unique_ptr<ArmDimerDetector> dimerDetector;
 	if (!pars.noArmDimerCheck) {
-		dimerDetector = std::make_unique<ArmDimerDetector>(mips, assignableTargets, pars.armDimerMaxInsert, pars.armDimerAllowableErrors);
+		dimerDetector = std::make_unique<ArmDimerDetector>(mips, assignableTargets, pars.armDimerMaxInsert, pars.armDimerAllowableErrors, pars.armDimerMaxOverlap);
 	}
 	std::vector<const Mip *> targetMips;
 	targetMips.reserve(assignableTargets.size());
@@ -300,22 +375,9 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 				alignerObjForStitching.parts_.setMaxSize(maxLen);
 			}
 			//ordered by mip name so ties and the fallback for reads with only an extension arm match are the same on every platform
-			std::map<std::string, std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>>> possibleArms;
-			std::map<std::string, std::vector<Mip::ArmPosScore>> possibleExtArms;
-			for (const auto * mipPtr : targetMips) {
-				const auto & mip = *mipPtr;
-				if (!mip.hasPossibleExtArm(seq.seqBase_.seq_)) {
-					continue;
-				}
-				auto armPosMotif = mip.getPossibleExtArmPos(seq.seqBase_);
-				if (!armPosMotif.empty()) {
-					possibleExtArms.emplace(mip.name_, armPosMotif);
-					auto ligArmPosMotif = mip.getPossibleLigArmPos(seq.mateSeqBase_);
-					if(!ligArmPosMotif.empty()){
-						possibleArms.emplace(mip.name_, std::make_pair(armPosMotif, ligArmPosMotif));
-					}
-				}
-			}
+			PossibleArms possibleArms;
+			PossibleExtArms possibleExtArms;
+			findPossibleArms(seq, targetMips, possibleArms, possibleExtArms);
 			//determine which mip the pair belongs to
 			const Mip * assigned = nullptr;
 			Mip bestInFamily;
@@ -335,30 +397,7 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 				assigned = &mips.mips_.at(possibleArms.begin()->first);
 			} else {
 				//multiple possible matches
-				uint32_t bestScore = 0;
-				std::vector<std::string> bestMips;
-				auto bestArmScores = [](const std::pair<std::vector<Mip::ArmPosScore>, std::vector<Mip::ArmPosScore>> & possible){
-					uint32_t bestExtScore = 0;
-					uint32_t bestLigScore = 0;
-					for(const auto & ext : possible.first){
-						bestExtScore = std::max(bestExtScore, ext.score_);
-					}
-					for(const auto & lig : possible.second){
-						bestLigScore = std::max(bestLigScore, lig.score_);
-					}
-					return std::make_pair(bestExtScore, bestLigScore);
-				};
-				for(const auto & possible : possibleArms){
-					auto scores = bestArmScores(possible.second);
-					uint32_t currentScore = scores.first + scores.second;
-					if (currentScore > bestScore) {
-						bestScore = currentScore;
-						bestMips.clear();
-						bestMips.emplace_back(possible.first);
-					} else if (0 != currentScore && currentScore == bestScore) {
-						bestMips.emplace_back(possible.first);
-					}
-				}
+				const auto bestMips = bestArmMatches(possibleArms);
 				if(bestMips.size() == 1){
 					assigned = &mips.mips_.at(bestMips.front());
 				}else if(bestMips.size() > 1){

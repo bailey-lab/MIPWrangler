@@ -73,6 +73,9 @@ struct MipSlimAnalysisScriptsPars {
 	bfs::path samplesMeta;
 	bfs::path expectedTargets;       //!< expectedTargets.tsv from --genomeDir, for mipMergeBatches' overlap report
 	std::string processSampleArgs;   //!< extra arguments for mipProcessSample
+	bool autoSplitCuts = false;      //!< run mipSplitCutLengths first and give its cuts to mipProcessSample
+	uint32_t splitReadLength = 0;    //!< the longest cut for mipSplitCutLengths
+	std::string splitCutArgs;        //!< extra arguments for mipSplitCutLengths
 	std::string contamCorrectionArgs;
 	std::string clusteringArgs;
 	std::string popClusteringArgs;

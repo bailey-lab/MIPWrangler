@@ -3,7 +3,8 @@
  * ArmDimerDetector.hpp
  *
  *  Finds arm dimers: read pairs where a probe's extension arm is followed (almost) directly by a ligation arm,
- *  so there is no captured sequence. The ligation arm can be the same probe's (an empty probe) or another probe's
+ *  so there is no captured sequence. The two arms can also overlap by a few bases (the end of the extension arm is
+ *  missing and the ligation arm starts early), which some mips make most of their dimers as. The ligation arm can be the same probe's (an empty probe) or another probe's
  *  (two probes joined together).
  */
 
@@ -40,12 +41,13 @@ public:
 	 * @param targets the mip targets to look for (the ligation arms of all of them are checked)
 	 * @param maxInsert the most bases allowed between the extension arm and the ligation arm
 	 * @param allowableErrors the most mismatches allowed in each arm (never more than the mip's own allowance)
+	 * @param maxOverlap the most bases the ligation arm can start before the end of the extension arm
 	 */
-	ArmDimerDetector(const MipCollection & mips, const VecStr & targets, uint32_t maxInsert, uint32_t allowableErrors);
+	ArmDimerDetector(const MipCollection & mips, const VecStr & targets, uint32_t maxInsert, uint32_t allowableErrors, uint32_t maxOverlap = 0);
 
 	struct Result {
 		std::string ligationArmMip_; //!< the mip whose ligation arm follows the extension arm, empty if not a dimer
-		uint32_t insert_ = 0; //!< bases between the two arms
+		int32_t insert_ = 0; //!< bases between the two arms, negative when they overlap
 		[[nodiscard]] bool isDimer() const { return !ligationArmMip_.empty(); }
 	};
 
@@ -67,6 +69,9 @@ private:
 	static constexpr uint32_t kLen_ = 12;
 	uint32_t maxInsert_;
 	uint32_t allowableErrors_;
+	uint32_t maxOverlap_;
+	//! the offsets of the ligation arm from the end of the extension arm to try: 0, then the gaps, then the overlaps
+	std::vector<int32_t> offsets_;
 	struct Anchor {
 		const Mip * mip_;
 		uint32_t offset_; //!< where in the ligation arm the k-mer starts
@@ -80,7 +85,7 @@ private:
 	[[nodiscard]] static bool plainArmAt(const std::string & arm, const std::string & seq, size_t start, uint32_t maxMismatches);
 	[[nodiscard]] uint32_t errorsFor(const Mip & mip) const { return std::min(mip.allowableErrors_, allowableErrors_); }
 	[[nodiscard]] static bool mateEndsInLigArm(const Mip & mip, const PairedRead & seq);
-	//! the mate ends in ligMip's ligation arm with extMip's extension arm at most maxInsert_ bases before it
+	//! the mate ends in ligMip's ligation arm with extMip's extension arm at most maxInsert_ bases before it (or overlapping it by at most maxOverlap_)
 	[[nodiscard]] bool mateIsDimer(const Mip & extMip, const Mip & ligMip, const PairedRead & seq) const;
 };
 
