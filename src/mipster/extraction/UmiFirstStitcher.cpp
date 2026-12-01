@@ -269,13 +269,29 @@ BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
 			}
 			return;
 		}
-		auto buildConsensus = [&pairs](const std::vector<size_t> & members) {
+		//reads that pass the quality fraction check make the consensus, as only stitched reads that pass are corrected
+		//by default; all of them when none pass
+		auto passingOrAll = [&qFilPars](std::vector<const seqInfo *> reads) {
+			if (!qFilPars.checkingQFrac_) {
+				return reads;
+			}
+			std::vector<const seqInfo *> passing;
+			for (const auto * read : reads) {
+				if (read->getQualCheck(qFilPars.qualCheck_) >= qFilPars.qualCheckCutOff_) {
+					passing.emplace_back(read);
+				}
+			}
+			return passing.empty() ? reads : passing;
+		};
+		auto buildConsensus = [&pairs, &passingOrAll](const std::vector<size_t> & members) {
 			std::vector<const seqInfo *> r1s;
 			std::vector<const seqInfo *> mates;
 			for (const auto member : members) {
 				r1s.emplace_back(&pairs[member].seqBase_);
 				mates.emplace_back(&pairs[member].mateSeqBase_);
 			}
+			r1s = passingOrAll(r1s);
+			mates = passingOrAll(mates);
 			PairedRead consensus = pairs[members.front()];
 			consensus.seqBase_ = umiReadConsensus(r1s, false);
 			consensus.mateSeqBase_ = umiReadConsensus(mates, true);
