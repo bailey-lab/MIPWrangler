@@ -27,6 +27,7 @@
 #include "mipsterAnalysisSetUp.hpp"
 #include "MipStepArgs.hpp"
 #include "mipster/setUp/SampleFastqs.hpp"
+#include "mipster/extraction/UmiFirstStitcher.hpp"
 #include <njhcpp/IO/BlockGzip.hpp>
 
 namespace njhseq {
@@ -64,6 +65,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	uint32_t stitchGapExtend = 1;
 	bool clusterSamples = false;
 	std::string clusteringArgs;
+	bool stitchEachPair = false;
+	UmiStitchPars umiPars;
+	uint32_t umiHqQual = umiPars.hqQual_;
 	mipIllumArmExtractionPars exPars;
 	mipBarcodeCorrectionPars barPars;
 	mipsterAnalysisSetUp setUp(inputCommands);
@@ -115,13 +119,20 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(clusterSamples, "--clusterSamples", "Also cluster each mip family of the sample and write <sample>.sampleClusters.fastq.gz (one block per family) instead of the barcode corrected reads, "
 			"so population clustering batches only population cluster; only for runs without contamination correction, which needs every sample's barcodes");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments for the clustering with --clusterSamples, the same as for mipClusteringMultiple");
+	setUp.setOption(stitchEachPair, "--stitchEachPair", "Stitch every read pair and correct barcodes from the stitched reads (the default before barcode grouping), "
+			"instead of grouping each target's pairs by barcode (UMI) and stitching one consensus pair per barcode; "
+			"by default pairs that differ from their barcode's consensus are stitched on their own, and barcodes without a majority are stitched pair by pair and corrected as with this flag");
+	setUp.setOption(umiPars.maxMismatches_, "--umiMaxMismatches", "Without --stitchEachPair, the most high quality bases a read (R1 or R2) can differ from its barcode's consensus by and still be part of it");
+	setUp.setOption(umiHqQual, "--umiHqQual", "Without --stitchEachPair, the quality at which a base that differs from the consensus counts as a mismatch");
 	setUp.pars_.gap_ = "5,1";
 	setUp.pars_.gapRight_ = "0,0";
 	setUp.pars_.gapLeft_ = "0,0";
 	setUp.processAlignerDefualts();
 	setUp.finishSetUp(std::cout);
 
+	const bool umiBeforeStitch = !stitchEachPair;
 	njh::stopWatch watch;
+	umiPars.hqQual_ = static_cast<uint8_t>(std::min<uint32_t>(umiHqQual, 255));
 	exPars.sampleName = sample;
 	barPars.sampleName = sample;
 	barPars.allowableErrors = exPars.allowableErrors;
@@ -178,12 +189,18 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	auto scoringForStitching = substituteMatrix::createScoreMatrix(stitchMatchScore, stitchMismatchScore, false, true, true);
 	aligner alignerObjForStitching(maxLen, gapScoringParameters(stitchGapOpen, stitchGapExtend, 0, 0, 0, 0), scoringForStitching, false);
 	alignerObjForStitching.qScorePars_.qualThresWindow_ = 0;
-	TargetBucketSink sink;
+	TargetBucketSink bucketSink;
+	UmiGroupingSink umiSink(mips);
+	MipExtractor::StitchedReadSink & sink = umiBeforeStitch ? static_cast<MipExtractor::StitchedReadSink &>(umiSink) : bucketSink;
+	auto & passedReads = umiBeforeStitch ? umiSink.passed_ : bucketSink.passed_;
 	MipExtractor extractor(setUp.pars_.verbose_);
 	njh::stopWatch extractionWatch;
 	auto exResults = extractor.extractStitchToSink(sampleIOOpts, mips, allMipTargets,
 			alignerObjForFamilyDet, alignerObjForStitching, exPars, sink);
 	const auto extractionTime = extractionWatch.totalTime();
+	PairedReadProcessor umiPairProcessor(exPars.processPairPars_);
+	UmiStitchCounts umiCounts;
+	double umiStitchTime = 0;
 
 	// barcode correction, one block per family
 	aligner alignerObjForBarcodes(800, setUp.pars_.gapInfo_, setUp.pars_.scoring_,
@@ -218,8 +235,36 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 			std::stringstream famFastq;
 			bool any = false;
 			for (const auto & mipName : mips.getMipsForFamily(fam)) {
-				auto search = sink.passed_.find(mipName);
-				if (sink.passed_.end() == search) {
+				if (umiBeforeStitch) {
+					auto groups = umiSink.groups_.find(mipName);
+					auto ungrouped = umiSink.ungrouped_.find(mipName);
+					if (umiSink.groups_.end() != groups || umiSink.ungrouped_.end() != ungrouped) {
+						UmiGroups noGroups;
+						std::vector<UmiPairRecord> noUngrouped;
+						uint32_t emitted = 0;
+						njh::stopWatch umiWatch;
+						barStats.emplace(mipName, umiFirstCorrectTarget(
+								umiSink.groups_.end() != groups ? groups->second : noGroups,
+								umiSink.ungrouped_.end() != ungrouped ? ungrouped->second : noUngrouped,
+								mips.mips_.at(mipName), fam, umiPairProcessor, alignerObjForStitching, exPars.qFilPars_,
+								alignerObjForBarcodes, setUp.pars_, barPars, umiPars, exResults, umiCounts, mipCorrectedNumber,
+								[&famFastq, &emitted](const std::shared_ptr<MippedRead> & topRead, double) {
+									topRead->seqBase_.outPutFastq(famFastq);
+									++emitted;
+								}));
+						umiStitchTime += umiWatch.totalTime();
+						if (umiSink.groups_.end() != groups) {
+							umiSink.groups_.erase(groups);
+						}
+						if (umiSink.ungrouped_.end() != ungrouped) {
+							umiSink.ungrouped_.erase(ungrouped);
+						}
+						any = any || emitted > 0;
+						continue;
+					}
+				}
+				auto search = passedReads.find(mipName);
+				if (passedReads.end() == search) {
 					continue;
 				}
 				any = true;
@@ -255,7 +300,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		}
 		barCorOut.closeBlocks();
 	}
-	const auto barcodeTime = barcodeWatch.totalTime() - clusteringTime;
+	const auto barcodeTime = barcodeWatch.totalTime() - clusteringTime - umiStitchTime;
 
 	// per target stats
 	{
@@ -265,7 +310,8 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		out << njh::conToStr(VecStr { "sample", "mipFamily", "mipTarget",
 				"pairsAssigned", "armDimer", "mismatchedArmDimer", "mismatchedArmDimerLigationArms", "stitch_r1EndsInR2", "stitch_r1BeginsInR2", "stitch_perfectOverlap", "stitch_r1AllInR2", "stitch_r2AllInR1", "stitch_overlapFail",
 				"badStitch", "failedLigationArm", "failedMinLen", "failedQuality", "containsNs", "passedQC",
-				"bc_initialReads", "bc_downSampledOutReads", "bc_ligBarFilteredReads", "bc_barFilteredReads", "bc_consensusReads", "bc_consensusUmis" }, "\t") << "\n";
+				"bc_initialReads", "bc_downSampledOutReads", "bc_ligBarFilteredReads", "bc_barFilteredReads", "bc_consensusReads", "bc_consensusUmis",
+				"armDimerUmis", "mismatchedArmDimerUmis" }, "\t") << "\n";
 		for (const auto & mipName : allMipTargets) {
 			const auto * ex = exResults.stats_.getStatFor(mipName);
 			const auto & stitch = exResults.pairStitchingCounts_.at(mipName);
@@ -287,6 +333,19 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 					}
 				}
 			}
+			std::string sameMipDimerUmis = "NA";
+			std::string otherMipDimerUmis = "NA";
+			if (umiBeforeStitch) {
+				uint64_t sameUmis = 0;
+				uint64_t otherUmis = 0;
+				if (auto dimers = umiSink.dimerUmis_.find(mipName); umiSink.dimerUmis_.end() != dimers) {
+					for (const auto & ligArm : dimers->second) {
+						(ligArm.first == mipName ? sameUmis : otherUmis) += ligArm.second.size();
+					}
+				}
+				sameMipDimerUmis = estd::to_string(sameUmis);
+				otherMipDimerUmis = estd::to_string(otherUmis);
+			}
 			out << njh::conToStr(toVecStr(sample, mips.mips_.at(mipName).familyName_, mipName,
 					stitch.total + sameMipDimers + otherMipDimers, sameMipDimers, otherMipDimers,
 					otherMipDimerArms.empty() ? std::string("NA") : njh::conToStr(otherMipDimerArms, ","),
@@ -296,7 +355,8 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 					nullptr == ex ? 0 : ex->failedQual(), nullptr == ex ? 0 : ex->containsNs(), nullptr == ex ? 0 : ex->good(),
 					hasBar ? bar->second.initial_ : 0, hasBar ? bar->second.downSampledOut_ : 0,
 					hasBar ? bar->second.ligBarFilter_ : 0, hasBar ? bar->second.barFilter_ : 0,
-					hasBar ? bar->second.final_ : 0, hasBar ? bar->second.barCoverage_.size() : 0), "\t") << "\n";
+					hasBar ? bar->second.final_ : 0, hasBar ? bar->second.barCoverage_.size() : 0,
+					sameMipDimerUmis, otherMipDimerUmis), "\t") << "\n";
 		}
 	}
 	// sample stats
@@ -354,6 +414,13 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 			}
 			log["splitCuts"] = cuts;
 			log["splitCutLengths"] = splitCutLengths.string();
+		}
+		log["umiBeforeStitch"] = umiBeforeStitch;
+		if (umiBeforeStitch) {
+			log["umiMaxMismatches"] = njh::json::toJson(umiPars.maxMismatches_);
+			log["umiHqQual"] = njh::json::toJson(umiHqQual);
+			log["umiStitching"] = umiCounts.toJson();
+			log["umiStitchingSecs"] = umiStitchTime;
 		}
 		log["extractionSecs"] = extractionTime;
 		log["barcodeCorrectionSecs"] = barcodeTime;

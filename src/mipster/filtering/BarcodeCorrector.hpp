@@ -40,6 +40,15 @@ using MippedReadVisitor = std::function<void(const std::function<void(MippedRead
  */
 uint64_t stableDownSampleSeed(uint64_t seed, const std::string & sample, const std::string & target);
 
+/**@brief Name a barcode's consensus read ([samp=;mipTar=;mipFam=;bar=;readCnt=]_R<readCnt>, numbered by mipCorrectedNumber), count it in tarStat and give it to onConsensus
+ *
+ * @param correctedRead the consensus, trimmed of arms and barcodes, with its barcodes in barInfo_ and its read count in seqBase_.cnt_
+ */
+void emitBarcodeConsensus(const MippedRead & correctedRead, const std::string & mipName,
+		const std::string & mipFamily, const std::string & sampleName,
+		BarcodeFilterStats::BarcodeFilterStat & tarStat, uint32_t & mipCorrectedNumber,
+		const std::function<void(const std::shared_ptr<MippedRead> &, double)> & onConsensus);
+
 /**@brief Barcode correct the extracted (stitched, still with arms and barcodes) reads of one mip target in one sample
  *
  * @param forEachRead gives the target's reads, called twice

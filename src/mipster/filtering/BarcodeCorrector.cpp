@@ -45,6 +45,28 @@ uint64_t stableDownSampleSeed(uint64_t seed, const std::string & sample, const s
 	return hash;
 }
 
+void emitBarcodeConsensus(const MippedRead & correctedRead, const std::string & mipName,
+		const std::string & mipFamily, const std::string & sampleName,
+		BarcodeFilterStats::BarcodeFilterStat & tarStat, uint32_t & mipCorrectedNumber,
+		const std::function<void(const std::shared_ptr<MippedRead> &, double)> & onConsensus) {
+	tarStat.final_ += correctedRead.seqBase_.cnt_;
+	tarStat.barCoverage_.push_back(std::round(correctedRead.seqBase_.cnt_));
+	std::shared_ptr<MippedRead> topRead = std::make_shared<MippedRead>(
+			seqInfo(correctedRead.seqBase_.name_, correctedRead.seqBase_.seq_,
+					correctedRead.seqBase_.qual_));
+	topRead->barInfo_ = std::make_shared<BarcodeInfo>(*(correctedRead.barInfo_));
+	topRead->seqBase_.name_ = njh::pasteAsStr(mipCorrectedNumber,
+			"[samp=", sampleName, ";",
+			"mipTar=", mipName, ";",
+			"mipFam=", mipFamily, ";",
+			"bar=", topRead->barInfo_->fullBar_, ";",
+			"readCnt=", correctedRead.seqBase_.cnt_, "]");
+	topRead->updateName();
+	topRead->appendName("_R" + estd::to_string(correctedRead.seqBase_.cnt_));
+	++mipCorrectedNumber;
+	onConsensus(topRead, correctedRead.seqBase_.cnt_);
+}
+
 BarcodeFilterStats::BarcodeFilterStat correctBarcodesForTarget(
 		const MippedReadVisitor & forEachRead, const Mip & mip,
 		const std::string & mipFamily, aligner & alignerObj,
@@ -119,24 +141,7 @@ BarcodeFilterStats::BarcodeFilterStat correctBarcodesForTarget(
 	for (const auto & barReads : readsPerBarcode) {
 		auto correctedRead = filterWithBarcodeCoverage(barReads, alignerObj,
 				setUpPars, pars, tarStat);
-		tarStat.final_ += correctedRead->seqBase_.cnt_;
-		tarStat.barCoverage_.push_back(std::round(correctedRead->seqBase_.cnt_));
-		std::shared_ptr<MippedRead> topRead = std::make_shared<MippedRead>(
-				seqInfo(correctedRead->seqBase_.name_, correctedRead->seqBase_.seq_,
-						correctedRead->seqBase_.qual_));
-		topRead->barInfo_ = std::make_shared<BarcodeInfo>(
-				*(correctedRead->barInfo_));
-		topRead->seqBase_.name_ = njh::pasteAsStr(mipCorrectedNumber,
-				"[samp=",pars.sampleName, ";",
-				"mipTar=", mipName, ";",
-				"mipFam=", mipFamily,";",
-				"bar=", topRead->barInfo_->fullBar_, ";",
-				"readCnt=",correctedRead->seqBase_.cnt_, "]");
-		topRead->updateName();
-		topRead->appendName(
-				"_R" + estd::to_string(correctedRead->seqBase_.cnt_));
-		++mipCorrectedNumber;
-		onConsensus(topRead, correctedRead->seqBase_.cnt_);
+		emitBarcodeConsensus(*correctedRead, mipName, mipFamily, pars.sampleName, tarStat, mipCorrectedNumber, onConsensus);
 		if (setUpPars.debug_) {
 			std::cout << "Done Adding barcode: "
 					<< correctedRead->barInfo_->fullBar_ << std::endl;
