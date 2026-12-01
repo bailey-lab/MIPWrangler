@@ -68,7 +68,20 @@ public:
 		//! an arm dimer, by default handled like a pair that failed stitching
 		virtual void armDimer(const std::string & mipName, const PairedRead & seq) { failedStitch(mipName, seq); }
 		virtual void stitched(const std::string & mipName, const seqInfo & read, bool passed) = 0;
+		/**@brief Offered each pair assigned to a stitchable mip after the arm dimer check; return true to keep it and stitch it
+		 * later (e.g. once per UMI), it's then not stitched or counted by extraction
+		 */
+		virtual bool deferAssignedPair(const std::string & /*mipName*/, const PairedRead & /*seq*/) { return false; }
 	};
+
+	/**@brief Stitch a pair assigned to mip and quality check the stitched read, as extraction does for each pair
+	 *
+	 * counts gets the stitch status; failed reads get why in their names, passed reads their barcodes
+	 */
+	static AssignedPairOutcome stitchAssignedPair(PairedRead & seq, const Mip & mip,
+			PairedReadProcessor & pProcessor,
+			PairedReadProcessor::ProcessedResultsCounts & counts,
+			aligner & alignerObjForStitching, const QualFilteringPars & qFilPars);
 
 	/**@name Assigning a pair to a mip
 	 * Used by extraction and by mipSplitCutLengths, so both assign pairs the same way

@@ -310,6 +310,13 @@ private:
 
 }  // namespace
 
+MipExtractor::AssignedPairOutcome MipExtractor::stitchAssignedPair(PairedRead & seq, const Mip & mip,
+		PairedReadProcessor & pProcessor,
+		PairedReadProcessor::ProcessedResultsCounts & counts,
+		aligner & alignerObjForStitching, const QualFilteringPars & qFilPars) {
+	return processAssignedPair(seq, mip, pProcessor, counts, alignerObjForStitching, qFilPars);
+}
+
 
 MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 		const std::vector<SeqIOOptions> & sampleIOOpts,
@@ -457,6 +464,9 @@ MipExtractor::StitchExtractionResults MipExtractor::extractStitchToSink(
 							sink.stitched(half.name_, *halfRes.read_, halfRes.passed_);
 						}
 					}
+					continue;
+				}
+				if (sink.deferAssignedPair(assigned->name_, seq)) {
 					continue;
 				}
 				auto outcome = processAssignedPair(seq, *assigned, pProcessor,
