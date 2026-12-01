@@ -92,11 +92,92 @@ PairedRead UmiPairRecord::toPair() const {
 	return ret;
 }
 
-UmiGroupingSink::UmiGroupingSink(const MipCollection & mips) : mips_(mips) {}
+uint64_t UmiPairRecord::bytes() const {
+	return sizeof(UmiPairRecord) + data_.capacity() + 48;
+}
+
+void holdPassedRead(std::unordered_map<std::string, std::vector<seqInfo>> & passed, const std::string & target,
+		const seqInfo & read, const Mip & mip, HeldReadBudget * budget, const HeldReadBudget::Evictor & evict) {
+	if (nullptr == budget) {
+		passed[target].emplace_back(read);
+		return;
+	}
+	if (!budget->admit(target, mip.determineExtBarcode(read).extBar_)) {
+		return;
+	}
+	auto & reads = passed[target];
+	reads.emplace_back(read);
+	budget->held(target, HeldReadBudget::bytesOf(reads.back()), evict);
+}
+
+std::pair<uint64_t, uint64_t> evictThinnedReads(std::vector<seqInfo> & reads, const std::string & target, const Mip & mip,
+		HeldReadBudget & budget) {
+	std::pair<uint64_t, uint64_t> freed{0, 0};
+	auto keptEnd = std::remove_if(reads.begin(), reads.end(), [&](const seqInfo & read) {
+		if (budget.keeps(target, mip.determineExtBarcode(read).extBar_)) {
+			return false;
+		}
+		++freed.first;
+		freed.second += HeldReadBudget::bytesOf(read);
+		return true;
+	});
+	reads.erase(keptEnd, reads.end());
+	reads.shrink_to_fit();
+	return freed;
+}
+
+PassedReadSink::PassedReadSink(const MipCollection & mips, HeldReadBudget * budget) : mips_(mips), budget_(budget) {}
+
+void PassedReadSink::stitched(const std::string & mipName, const seqInfo & read, bool passed) {
+	if (!passed) {
+		return;
+	}
+	holdPassedRead(passed_, mipName, read, mips_.mips_.at(mipName), budget_, [this](const std::string & target) {
+		auto found = passed_.find(target);
+		return passed_.end() == found ? std::pair<uint64_t, uint64_t>{0, 0} :
+				evictThinnedReads(found->second, target, mips_.mips_.at(target), *budget_);
+	});
+}
+
+UmiGroupingSink::UmiGroupingSink(const MipCollection & mips, HeldReadBudget * budget) : mips_(mips), budget_(budget) {}
+
+std::pair<uint64_t, uint64_t> UmiGroupingSink::evict(const std::string & target) {
+	std::pair<uint64_t, uint64_t> freed{0, 0};
+	if (auto groups = groups_.find(target); groups_.end() != groups) {
+		for (auto ext = groups->second.begin(); ext != groups->second.end();) {
+			if (budget_->keeps(target, ext->first)) {
+				++ext;
+				continue;
+			}
+			for (const auto & lig : ext->second) {
+				for (const auto & record : lig.second) {
+					++freed.first;
+					freed.second += record.bytes();
+				}
+			}
+			ext = groups->second.erase(ext);
+		}
+	}
+	//pairs without a ligation arm are only stitched to be counted, a thinned target doesn't keep them
+	if (auto ungrouped = ungrouped_.find(target); ungrouped_.end() != ungrouped) {
+		for (const auto & record : ungrouped->second) {
+			freed.second += record.bytes();
+		}
+		ungroupedNotHeld_ += ungrouped->second.size();
+		std::vector<UmiPairRecord>().swap(ungrouped->second);
+	}
+	if (auto passed = passed_.find(target); passed_.end() != passed) {
+		const auto passedFreed = evictThinnedReads(passed->second, target, mips_.mips_.at(target), *budget_);
+		freed.first += passedFreed.first;
+		freed.second += passedFreed.second;
+	}
+	return freed;
+}
 
 void UmiGroupingSink::stitched(const std::string & mipName, const seqInfo & read, bool passed) {
 	if (passed) {
-		passed_[mipName].emplace_back(read);
+		holdPassedRead(passed_, mipName, read, mips_.mips_.at(mipName), budget_,
+				[this](const std::string & target) { return evict(target); });
 	}
 }
 
@@ -126,13 +207,30 @@ void UmiGroupingSink::armDimer(const std::string & mipName, const PairedRead & s
 
 bool UmiGroupingSink::deferAssignedPair(const std::string & mipName, const PairedRead & seq) {
 	const auto & mip = mips_.mips_.at(mipName);
+	auto evictor = [this](const std::string & target) { return evict(target); };
 	if (mip.getPossibleExtArmPos(seq.seqBase_).empty() || mip.getPossibleLigArmPos(seq.mateSeqBase_).empty()) {
-		ungrouped_[mipName].emplace_back(seq);
+		if (nullptr != budget_ && budget_->isThinned(mipName)) {
+			++ungroupedNotHeld_;
+			return true;
+		}
+		auto & ungrouped = ungrouped_[mipName];
+		ungrouped.emplace_back(seq);
+		if (nullptr != budget_) {
+			//counted in the bytes but not the target's reads, they're not barcode families
+			budget_->held(mipName, ungrouped.back().bytes(), evictor, false);
+		}
 		return true;
 	}
 	auto bar = mip.determineExtBarcode(seq.seqBase_);
+	if (nullptr != budget_ && !budget_->admit(mipName, bar.extBar_)) {
+		return true;
+	}
 	mip.determineLigBarcode(seq.mateSeqBase_, bar);
-	groups_[mipName][bar.extBar_][bar.ligBar_].emplace_back(seq);
+	auto & group = groups_[mipName][bar.extBar_][bar.ligBar_];
+	group.emplace_back(seq);
+	if (nullptr != budget_) {
+		budget_->held(mipName, group.back().bytes(), evictor);
+	}
 	return true;
 }
 

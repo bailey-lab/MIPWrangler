@@ -28,6 +28,7 @@
 
 #include "mipster/extraction/MipExtractor.hpp"
 #include "mipster/filtering/BarcodeCorrector.hpp"
+#include "mipster/extraction/HeldReadBudget.hpp"
 
 namespace njhseq {
 
@@ -48,6 +49,7 @@ struct UmiPairRecord {
 	bool mateRComplemented_ = false;
 
 	PairedRead toPair() const;
+	uint64_t bytes() const; //!< memory held, for the budget
 };
 
 //! held pairs of a target by extension barcode and ligation barcode
@@ -74,11 +76,42 @@ struct UmiStitchCounts {
 	Json::Value toJson() const;
 };
 
+/**@brief Hold a read that passed extraction for barcode correction, within budget (nullptr for no budget)
+ */
+void holdPassedRead(std::unordered_map<std::string, std::vector<seqInfo>> & passed, const std::string & target,
+		const seqInfo & read, const Mip & mip, HeldReadBudget * budget, const HeldReadBudget::Evictor & evict);
+
+/**@brief Free the reads of target whose barcode family the budget no longer keeps, returning the reads and bytes freed
+ */
+std::pair<uint64_t, uint64_t> evictThinnedReads(std::vector<seqInfo> & reads, const std::string & target, const Mip & mip,
+		HeldReadBudget & budget);
+
+/**@brief Keeps the reads that passed extraction by target, for barcode correction after stitching every pair
+ */
+class PassedReadSink : public MipExtractor::StitchedReadSink {
+public:
+	PassedReadSink(const MipCollection & mips, HeldReadBudget * budget);
+
+	std::unordered_map<std::string, std::vector<seqInfo>> passed_;
+
+	void unmatched(const PairedRead &) override {}
+	void indeterminate(const PairedRead &) override {}
+	void initialPair(const std::string &, const PairedRead &) override {}
+	void failedStitch(const std::string &, const PairedRead &) override {}
+	void stitched(const std::string & mipName, const seqInfo & read, bool passed) override;
+
+private:
+	const MipCollection & mips_;
+	HeldReadBudget * budget_;
+};
+
 /**@brief Keeps the pairs assigned to stitchable mips by barcode, and the reads stitched during extraction (R1/R2 halves)
  */
 class UmiGroupingSink : public MipExtractor::StitchedReadSink {
 public:
-	explicit UmiGroupingSink(const MipCollection & mips);
+	UmiGroupingSink(const MipCollection & mips, HeldReadBudget * budget);
+
+	uint64_t ungroupedNotHeld_ = 0; //!< pairs without a ligation arm in the mate of thinned targets, not stitched or counted
 
 	std::unordered_map<std::string, std::vector<seqInfo>> passed_; //!< reads that passed extraction, by target (R1/R2 halves)
 	std::unordered_map<std::string, UmiGroups> groups_; //!< assigned pairs by target, extension barcode and ligation barcode
@@ -96,6 +129,9 @@ public:
 
 private:
 	const MipCollection & mips_;
+	HeldReadBudget * budget_;
+
+	std::pair<uint64_t, uint64_t> evict(const std::string & target);
 };
 
 /**@brief A consensus of reads that start (anchorEnd false) or end (true) at the same base: each base is the one with
