@@ -25,6 +25,7 @@
 #include "mipster/filtering/filtering.hpp"
 
 #include <array>
+#include <limits>
 #include <numeric>
 #include <random>
 
@@ -61,6 +62,33 @@ Json::Value UmiStitchCounts::toJson() const {
 	ret["ungroupedPairs"] = njh::json::toJson(ungroupedPairs_);
 	ret["ungroupedPassedDropped"] = njh::json::toJson(ungroupedPassedDropped_);
 	ret["stitches"] = njh::json::toJson(stitches_);
+	return ret;
+}
+
+UmiPairRecord::UmiPairRecord(const PairedRead & pair) :
+		r1Len_(static_cast<uint16_t>(pair.seqBase_.seq_.size())),
+		mateLen_(static_cast<uint16_t>(pair.mateSeqBase_.seq_.size())),
+		mateRComplemented_(pair.mateRComplemented_) {
+	if (pair.seqBase_.seq_.size() > std::numeric_limits<uint16_t>::max() ||
+			pair.mateSeqBase_.seq_.size() > std::numeric_limits<uint16_t>::max()) {
+		throw std::runtime_error(njh::pasteAsStr(__PRETTY_FUNCTION__, ", error reads longer than ",
+				std::numeric_limits<uint16_t>::max(), " can't be grouped by barcode"));
+	}
+	data_.reserve(2 * (r1Len_ + mateLen_));
+	data_.append(pair.seqBase_.seq_);
+	data_.append(pair.mateSeqBase_.seq_);
+	data_.append(pair.seqBase_.qual_.begin(), pair.seqBase_.qual_.end());
+	data_.append(pair.mateSeqBase_.qual_.begin(), pair.mateSeqBase_.qual_.end());
+}
+
+PairedRead UmiPairRecord::toPair() const {
+	const size_t qualStart = r1Len_ + mateLen_;
+	seqInfo r1("r1", data_.substr(0, r1Len_),
+			std::vector<uint8_t>(data_.begin() + qualStart, data_.begin() + qualStart + r1Len_), 1, 0);
+	seqInfo mate("r2", data_.substr(r1Len_, mateLen_),
+			std::vector<uint8_t>(data_.begin() + qualStart + r1Len_, data_.end()), 1, 0);
+	PairedRead ret(r1, mate, false);
+	ret.mateRComplemented_ = mateRComplemented_;
 	return ret;
 }
 
@@ -189,8 +217,8 @@ uint32_t umiReadMismatches(const seqInfo & read, const seqInfo & consensus, bool
 }
 
 BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
-		std::map<std::string, std::map<std::string, std::vector<PairedRead>>> & groups,
-		std::vector<PairedRead> & ungrouped,
+		UmiGroups & groups,
+		std::vector<UmiPairRecord> & ungrouped,
 		const Mip & mip, const std::string & mipFamily,
 		PairedReadProcessor & pProcessor, aligner & alignerObjForStitching,
 		const QualFilteringPars & qFilPars,
@@ -220,13 +248,14 @@ BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
 	};
 
 	//pairs without the ligation arm in the mate can't be grouped, they're stitched (and mostly fail the ligation arm check)
-	for (auto & pair : ungrouped) {
+	for (const auto & record : ungrouped) {
 		++counts.ungroupedPairs_;
+		auto pair = record.toPair();
 		if (stitchOne(pair).passed_) {
 			++counts.ungroupedPassedDropped_;
 		}
 	}
-	std::vector<PairedRead>().swap(ungrouped);
+	std::vector<UmiPairRecord>().swap(ungrouped);
 
 	for (const auto & ext : groups) {
 		for (const auto & lig : ext.second) {
@@ -259,7 +288,12 @@ BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
 		}
 	}
 
-	auto processGroup = [&](std::vector<PairedRead> & pairs) {
+	auto processGroup = [&](const std::vector<UmiPairRecord> & records) {
+		std::vector<PairedRead> pairs;
+		pairs.reserve(records.size());
+		for (const auto & record : records) {
+			pairs.emplace_back(record.toPair());
+		}
 		const size_t n = pairs.size();
 		if (1 == n) {
 			++counts.singletonUmis_;
@@ -367,7 +401,7 @@ BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
 	for (auto & ext : groups) {
 		if (downSampling && !njh::in(ext.first, extBarsKept)) {
 			for (auto & lig : ext.second) {
-				std::vector<PairedRead>().swap(lig.second);
+				std::vector<UmiPairRecord>().swap(lig.second);
 			}
 			continue;
 		}
@@ -382,7 +416,7 @@ BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
 				++counts.umis_;
 				processGroup(lig.second);
 			}
-			std::vector<PairedRead>().swap(lig.second);
+			std::vector<UmiPairRecord>().swap(lig.second);
 		}
 	}
 	return tarStat;

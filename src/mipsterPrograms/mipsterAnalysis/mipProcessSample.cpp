@@ -237,8 +237,8 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 					auto groups = umiSink.groups_.find(mipName);
 					auto ungrouped = umiSink.ungrouped_.find(mipName);
 					if (umiSink.groups_.end() != groups || umiSink.ungrouped_.end() != ungrouped) {
-						std::map<std::string, std::map<std::string, std::vector<PairedRead>>> noGroups;
-						std::vector<PairedRead> noUngrouped;
+						UmiGroups noGroups;
+						std::vector<UmiPairRecord> noUngrouped;
 						uint32_t emitted = 0;
 						njh::stopWatch umiWatch;
 						barStats.emplace(mipName, umiFirstCorrectTarget(

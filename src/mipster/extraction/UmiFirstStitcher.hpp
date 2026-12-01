@@ -36,6 +36,23 @@ struct UmiStitchPars {
 	uint8_t hqQual_{20}; //!< bases with at least this quality count as mismatches
 };
 
+/**@brief A read pair held for grouping, without its names: the R1 and mate (as read, the mate already in R1's
+ * orientation) bases and qualities packed in one string, rebuilt into a PairedRead only while its barcode is processed
+ */
+struct UmiPairRecord {
+	explicit UmiPairRecord(const PairedRead & pair);
+
+	std::string data_; //!< R1 bases, mate bases, R1 qualities, mate qualities
+	uint16_t r1Len_ = 0;
+	uint16_t mateLen_ = 0;
+	bool mateRComplemented_ = false;
+
+	PairedRead toPair() const;
+};
+
+//! held pairs of a target by extension barcode and ligation barcode
+using UmiGroups = std::map<std::string, std::map<std::string, std::vector<UmiPairRecord>>>;
+
 /**@brief Counts of the barcode grouping before stitching, over targets
  */
 struct UmiStitchCounts {
@@ -64,9 +81,8 @@ public:
 	explicit UmiGroupingSink(const MipCollection & mips);
 
 	std::unordered_map<std::string, std::vector<seqInfo>> passed_; //!< reads that passed extraction, by target (R1/R2 halves)
-	//! assigned pairs by target, extension barcode and ligation barcode
-	std::unordered_map<std::string, std::map<std::string, std::map<std::string, std::vector<PairedRead>>>> groups_;
-	std::unordered_map<std::string, std::vector<PairedRead>> ungrouped_; //!< pairs whose mate has no ligation arm, by target
+	std::unordered_map<std::string, UmiGroups> groups_; //!< assigned pairs by target, extension barcode and ligation barcode
+	std::unordered_map<std::string, std::vector<UmiPairRecord>> ungrouped_; //!< pairs whose mate has no ligation arm, by target
 	//! barcodes of arm dimers by target and the mip whose ligation arm made the dimer
 	std::unordered_map<std::string, std::map<std::string, std::unordered_set<std::string>>> dimerUmis_;
 
@@ -98,8 +114,8 @@ uint32_t umiReadMismatches(const seqInfo & read, const seqInfo & consensus, bool
  * The pairs are freed as they're used.
  */
 BarcodeFilterStats::BarcodeFilterStat umiFirstCorrectTarget(
-		std::map<std::string, std::map<std::string, std::vector<PairedRead>>> & groups,
-		std::vector<PairedRead> & ungrouped,
+		UmiGroups & groups,
+		std::vector<UmiPairRecord> & ungrouped,
 		const Mip & mip, const std::string & mipFamily,
 		PairedReadProcessor & pProcessor, aligner & alignerObjForStitching,
 		const QualFilteringPars & qFilPars,
