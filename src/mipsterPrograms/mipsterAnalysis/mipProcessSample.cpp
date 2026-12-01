@@ -30,25 +30,23 @@
 #include "mipster/extraction/UmiFirstStitcher.hpp"
 #include <njhcpp/IO/BlockGzip.hpp>
 
+#include <sys/resource.h>
+
 namespace njhseq {
 
 namespace {
 
-/**@brief keeps the reads that passed extraction in memory, by mip target
+/**@brief this process's peak resident memory in MB
  */
-class TargetBucketSink : public MipExtractor::StitchedReadSink {
-public:
-	std::unordered_map<std::string, std::vector<seqInfo>> passed_;
-	void unmatched(const PairedRead &) override {}
-	void indeterminate(const PairedRead &) override {}
-	void initialPair(const std::string &, const PairedRead &) override {}
-	void failedStitch(const std::string &, const PairedRead &) override {}
-	void stitched(const std::string & mipName, const seqInfo & read, bool passed) override {
-		if (passed) {
-			passed_[mipName].emplace_back(read);
-		}
-	}
-};
+double peakRssMb() {
+	struct rusage usage {};
+	getrusage(RUSAGE_SELF, &usage);
+#if defined(__APPLE__)
+	return static_cast<double>(usage.ru_maxrss) / (1024.0 * 1024.0);
+#else
+	return static_cast<double>(usage.ru_maxrss) / 1024.0;
+#endif
+}
 
 }  // namespace
 
@@ -66,6 +64,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	bool clusterSamples = false;
 	std::string clusteringArgs;
 	bool stitchEachPair = false;
+	double maxHeldMemoryGb = 0;
 	UmiStitchPars umiPars;
 	uint32_t umiHqQual = umiPars.hqQual_;
 	mipIllumArmExtractionPars exPars;
@@ -113,6 +112,8 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	//barcode correction options, the same as mipBarcodeCorrectionMultiple
 	setUp.setOption(barPars.barcodeIdentity, "--barcodeIdentity", "The amount of identity between reads to allow for same barcode clustering");
 	setUp.setOption(barPars.qualRep, "--qualCalculation", "How to calculate the per base quality scores of the barcode consensus");
+	//higher than the legacy commands' 20000: the reads are held before down sampling either way, so keeping more costs little memory
+	barPars.downSampleAmount_ = 50000;
 	setUp.setOption(barPars.doNotDownSample_, "--doNotDownSample", "Don't down sample targets with many reads");
 	setUp.setOption(barPars.downSampleAmount_, "--downSampleAmount", "Down sample targets with more reads than this, by whole barcode families");
 	setUp.setOption(barPars.seed_, "--downSampleSeed", "Seed for down sampling, the barcode families kept depend on this seed, the sample and the target");
@@ -122,6 +123,9 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(stitchEachPair, "--stitchEachPair", "Stitch every read pair and correct barcodes from the stitched reads (the default before barcode grouping), "
 			"instead of grouping each target's pairs by barcode (UMI) and stitching one consensus pair per barcode; "
 			"by default pairs that differ from their barcode's consensus are stitched on their own, and barcodes without a majority are stitched pair by pair and corrected as with this flag");
+	setUp.setOption(maxHeldMemoryGb, "--maxHeldMemoryGb", "The most memory (GB) the reads held between extraction and barcode correction may use; over it, whole barcode "
+			"families of the deepest targets are dropped (counted as down sampled) until under it. 0 for no limit. "
+			"Separately, unless --doNotDownSample, a target holding more than 4x --downSampleAmount reads drops half its families");
 	setUp.setOption(umiPars.maxMismatches_, "--umiMaxMismatches", "Without --stitchEachPair, the most high quality bases a read (R1 or R2) can differ from its barcode's consensus by and still be part of it");
 	setUp.setOption(umiHqQual, "--umiHqQual", "Without --stitchEachPair, the quality at which a base that differs from the consensus counts as a mismatch");
 	setUp.pars_.gap_ = "5,1";
@@ -189,8 +193,14 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	auto scoringForStitching = substituteMatrix::createScoreMatrix(stitchMatchScore, stitchMismatchScore, false, true, true);
 	aligner alignerObjForStitching(maxLen, gapScoringParameters(stitchGapOpen, stitchGapExtend, 0, 0, 0, 0), scoringForStitching, false);
 	alignerObjForStitching.qScorePars_.qualThresWindow_ = 0;
-	TargetBucketSink bucketSink;
-	UmiGroupingSink umiSink(mips);
+	HeldReadBudget::Pars budgetPars;
+	budgetPars.maxBytes_ = static_cast<uint64_t>(std::max(0.0, maxHeldMemoryGb) * 1024.0 * 1024.0 * 1024.0);
+	budgetPars.targetReadCap_ = barPars.doNotDownSample_ ? 0 : 4 * static_cast<uint64_t>(barPars.downSampleAmount_);
+	budgetPars.seed_ = barPars.seed_;
+	budgetPars.sampleName_ = sample;
+	HeldReadBudget budget(budgetPars);
+	PassedReadSink bucketSink(mips, &budget);
+	UmiGroupingSink umiSink(mips, &budget);
 	MipExtractor::StitchedReadSink & sink = umiBeforeStitch ? static_cast<MipExtractor::StitchedReadSink &>(umiSink) : bucketSink;
 	auto & passedReads = umiBeforeStitch ? umiSink.passed_ : bucketSink.passed_;
 	MipExtractor extractor(setUp.pars_.verbose_);
@@ -267,8 +277,8 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 				if (passedReads.end() == search) {
 					continue;
 				}
-				any = true;
 				auto & reads = search->second;
+				any = any || !reads.empty();
 				auto forEachRead = [&reads](const std::function<void(MippedRead &)> & func) {
 					MippedRead seq;
 					for (const auto & read : reads) {
@@ -301,6 +311,22 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		barCorOut.closeBlocks();
 	}
 	const auto barcodeTime = barcodeWatch.totalTime() - clusteringTime - umiStitchTime;
+	if (budget.budgetThinnings_ > 0) {
+		warnings.emplace_back(njh::pasteAsStr("held reads reached --maxHeldMemoryGb ", maxHeldMemoryGb,
+				"; whole barcode families of the deepest targets were dropped ", budget.budgetThinnings_, " times (counted in bc_downSampledOutReads)"));
+	}
+	//reads the budget didn't hold count as down sampled
+	for (const auto & thinned : budget.thinned_) {
+		if (0 == thinned.second) {
+			continue;
+		}
+		auto bar = barStats.find(thinned.first);
+		if (barStats.end() == bar) {
+			bar = barStats.emplace(thinned.first, BarcodeFilterStats::BarcodeFilterStat(thinned.first, mips.mips_.at(thinned.first).familyName_)).first;
+		}
+		bar->second.initial_ += thinned.second;
+		bar->second.downSampledOut_ += thinned.second;
+	}
 
 	// per target stats
 	{
@@ -378,6 +404,10 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 			totalPassed += ex->good();
 		}
 	}
+	uint64_t thinnedReads = 0;
+	for (const auto & thinned : budget.thinned_) {
+		thinnedReads += thinned.second;
+	}
 	for (const auto & bar : barStats) {
 		totalConsensusReads += bar.second.final_;
 		totalUmis += bar.second.barCoverage_.size();
@@ -386,10 +416,11 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 		OutOptions sampleStatsOpts(sampleStatsFnp);
 		sampleStatsOpts.overWriteFile_ = overWrite;
 		OutputStream out(sampleStatsOpts);
-		out << "sample\ttotalPairs\tunmatched\tindeterminate\tpairsAssigned\tarmDimers\tmismatchedArmDimers\tpassedQC\tbc_consensusReads\tbc_consensusUmis\tdownSampleAmount\tdownSampleSeed" << "\n";
+		out << "sample\ttotalPairs\tunmatched\tindeterminate\tpairsAssigned\tarmDimers\tmismatchedArmDimers\tpassedQC\tbc_consensusReads\tbc_consensusUmis\tdownSampleAmount\tdownSampleSeed\tthinnedReads\tbudgetThinnings" << "\n";
 		out << njh::conToStr(toVecStr(sample, exResults.totalPairs_, exResults.stats_.totalUnmatched(),
 				exResults.stats_.indeterminate(), totalAssigned, totalArmDimers, totalMismatchedArmDimers, totalPassed, totalConsensusReads, totalUmis,
-				barPars.doNotDownSample_ ? std::string("none") : estd::to_string(barPars.downSampleAmount_), barPars.seed_), "\t") << "\n";
+				barPars.doNotDownSample_ ? std::string("none") : estd::to_string(barPars.downSampleAmount_), barPars.seed_,
+				thinnedReads, budget.budgetThinnings_), "\t") << "\n";
 	}
 	{
 		Json::Value log;
@@ -422,6 +453,16 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 			log["umiStitching"] = umiCounts.toJson();
 			log["umiStitchingSecs"] = umiStitchTime;
 		}
+		log["maxHeldMemoryGb"] = maxHeldMemoryGb;
+		log["targetReadCap"] = njh::json::toJson(budgetPars.targetReadCap_);
+		log["heldMemoryPeakGb"] = static_cast<double>(budget.peakBytes_) / (1024.0 * 1024.0 * 1024.0);
+		log["targetThinnings"] = budget.targetThinnings_;
+		log["budgetThinnings"] = budget.budgetThinnings_;
+		log["thinnedReads"] = njh::json::toJson(thinnedReads);
+		if (umiBeforeStitch) {
+			log["ungroupedPairsNotHeld"] = njh::json::toJson(umiSink.ungroupedNotHeld_);
+		}
+		log["peakRssMb"] = peakRssMb();
 		log["extractionSecs"] = extractionTime;
 		log["barcodeCorrectionSecs"] = barcodeTime;
 		log["clusterSamples"] = clusterSamples;
