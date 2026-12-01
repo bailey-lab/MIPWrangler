@@ -645,7 +645,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		autoSplitCuts = "slim" == pipeline && !noAutoSplitCuts && unfixed > 0;
 		std::cout << mipMaster.mips_->splitTargetsOf_.size() << " mips can't be stitched (NoOverlap) and are analysed as R1 and R2 halves, "
 				<< 2 * mipMaster.mips_->splitTargetsOf_.size() - unfixed << " halves with a cut in the arms table, the rest "
-				<< (autoSplitCuts ? njh::pasteAsStr("cut where enough reads pass quality (mipSplitCutLengths in runAnalysis.sh, at most ", splitReadLength, " bases)")
+				<< (autoSplitCuts ? njh::pasteAsStr("cut where enough reads pass quality and before long homopolymers (mipSplitCutLengths in runAnalysis.sh, at most ", splitReadLength, " bases)")
 						: njh::pasteAsStr("cut to ", splitReadLength, " bases")) << std::endl;
 	}
 

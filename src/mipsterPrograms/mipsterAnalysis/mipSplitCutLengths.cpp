@@ -34,22 +34,28 @@
 #include "mipster/mipUtils/MipNameSorter.hpp"
 
 #include <atomic>
+#include <numeric>
 #include <thread>
 
 namespace njhseq {
 
 namespace {
 
-//! per mip: pairs with both arms (not arm dimers) and, per cut, how many of their R1, R2 and both halves pass
+//! per mip: pairs with both arms (not arm dimers) and, per cut, how many of their R1, R2 and both halves pass; and per
+//! half, how many pairs first show a long homopolymer at each insert base (counted from the arm)
 struct HalfCutCounts {
 	uint64_t pairs_ = 0;
 	std::vector<uint64_t> r1Pass_;
 	std::vector<uint64_t> r2Pass_;
 	std::vector<uint64_t> bothPass_;
-	void init(size_t nCuts) {
+	std::vector<uint64_t> r1Homopolymer_;
+	std::vector<uint64_t> r2Homopolymer_;
+	void init(size_t nCuts, size_t maxInsert) {
 		r1Pass_.assign(nCuts, 0);
 		r2Pass_.assign(nCuts, 0);
 		bothPass_.assign(nCuts, 0);
+		r1Homopolymer_.assign(maxInsert, 0);
+		r2Homopolymer_.assign(maxInsert, 0);
 	}
 	void add(const HalfCutCounts & other) {
 		pairs_ += other.pairs_;
@@ -58,8 +64,36 @@ struct HalfCutCounts {
 			r2Pass_[pos] += other.r2Pass_[pos];
 			bothPass_[pos] += other.bothPass_[pos];
 		}
+		for (size_t pos = 0; pos < r1Homopolymer_.size(); ++pos) {
+			r1Homopolymer_[pos] += other.r1Homopolymer_[pos];
+			r2Homopolymer_[pos] += other.r2Homopolymer_[pos];
+		}
 	}
 };
+
+/**@brief The insert base (0 = the first after the arm) where the first run of at least minRun of the same base starts
+ *
+ * Reads seq from start, stepping by step (+1 for R1 reading away from the extension arm, -1 for the mate reading back
+ * from the ligation arm), for at most maxInsert bases. Ns break runs.
+ * @return the run's start, or maxInsert if there is none
+ */
+size_t firstHomopolymer(const std::string & seq, int64_t start, int64_t step, size_t maxInsert, uint32_t minRun) {
+	char base = 'N';
+	uint32_t run = 0;
+	for (size_t offset = 0; offset < maxInsert; ++offset) {
+		const int64_t pos = start + step * static_cast<int64_t>(offset);
+		if (pos < 0 || pos >= static_cast<int64_t>(seq.size())) {
+			break;
+		}
+		const char cur = seq[pos];
+		run = ('N' != cur && cur == base) ? run + 1 : 1;
+		base = cur;
+		if ('N' != cur && run >= minRun) {
+			return offset + 1 - run;
+		}
+	}
+	return maxInsert;
+}
 
 //! running counts along a read of the bases at or above the quality check and of Ns, so any stretch is counted at once
 struct ReadPrefixCounts {
@@ -119,17 +153,22 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 	bool overWrite = false;
 	uint32_t maxCut = 0;
 	double minHalfPass = 0.75;
-	uint32_t cutStep = 5;
+	uint32_t cutStep = 1;
 	uint32_t minHalfInsert = 20;
 	uint64_t minPairs = 100;
 	uint64_t pairsPerSample = 0;
 	bool allMips = false;
+	uint32_t stopAtHomopolymer = 15;
+	double homopolymerFrac = 0.5;
 	uint32_t numThreads = 1;
 	mipIllumArmExtractionPars exPars;
 	mipsterAnalysisSetUp setUp(inputCommands);
 	setUp.description_ = "For the mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), pick the cut of each half from all samples' reads: "
 			"the longest cut at which at least --minHalfPass of the mip's pairs pass the quality check, the same for every sample. "
 			"Writes splitCutLengths.tsv (for mipProcessSample --splitCutLengths) and halfCutCurves.tsv (the pass rates at every cut) to --outDir. "
+			"A half also stops before the first homopolymer of at least --stopAtHomopolymer bases that most of its pairs show, "
+			"since the reads' length errors in it would otherwise give false haplotypes; a half whose homopolymer starts within "
+			"--minCaptureLength of the arm gives no reads (homopolymerNearArm). "
 			"Cuts in the arms table's split_r1_length/split_r2_length columns are kept.";
 	setUp.processVerbose();
 	setUp.processDebug();
@@ -143,6 +182,8 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 	setUp.setOption(minHalfInsert, "--minHalfInsert", "Shortest cut tried, in bases kept after the barcode and arm");
 	setUp.setOption(minPairs, "--minPairs", "Halves of mips with fewer pairs than this (over all samples) keep the longest cut");
 	setUp.setOption(pairsPerSample, "--pairsPerSample", "Read at most this many pairs of each sample (0 for all); the first reads of a run can have different quality to the rest");
+	setUp.setOption(stopAtHomopolymer, "--stopAtHomopolymer", "Stop each half before the first homopolymer at least this long (0 for no stop); used when at least --homopolymerFrac of the mip's pairs show one");
+	setUp.setOption(homopolymerFrac, "--homopolymerFrac", "The fraction of a mip's pairs that must show a homopolymer in a half for its cut to stop before it");
 	setUp.setOption(allMips, "--allMips", "Also measure the mips that are stitched, in halfCutCurves.tsv, to see which might do better as halves");
 	setUp.setOption(numThreads, "--numThreads", "Number of samples to read at once");
 	//extraction options, the same as mipProcessSample
@@ -192,8 +233,9 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 		}
 	}
 	const VecStr cutsHeader { "mip_id", "mip_family", "r1Cut", "r2Cut", "r1Source", "r2Source", "pairs", "r1Pass", "r2Pass",
-			"r1PassLongest", "r2PassLongest", "r1InsertBases", "r2InsertBases" };
-	const VecStr curvesHeader { "mip_id", "mip_family", "split", "cut", "pairs", "r1Pass", "r2Pass", "bothPass", "r1InsertBases", "r2InsertBases" };
+			"r1PassLongest", "r2PassLongest", "r1InsertBases", "r2InsertBases", "r1HomopolymerAt", "r2HomopolymerAt", "r1HomopolymerFrac", "r2HomopolymerFrac" };
+	const VecStr curvesHeader { "mip_id", "mip_family", "split", "cut", "pairs", "r1Pass", "r2Pass", "bothPass", "r1InsertBases", "r2InsertBases",
+			"r1HomopolymerAt", "r2HomopolymerAt" };
 	auto openOut = [&overWrite](const bfs::path & fnp) {
 		OutOptions opts(fnp);
 		opts.overWriteFile_ = overWrite;
@@ -258,7 +300,7 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 
 	std::unordered_map<std::string, HalfCutCounts> totals;
 	for (const auto & mipName : measured) {
-		totals[mipName].init(cuts.size());
+		totals[mipName].init(cuts.size(), maxCut);
 	}
 	std::mutex totalsMut;
 	std::atomic<size_t> nextSample { 0 };
@@ -270,7 +312,7 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 		try {
 			std::unordered_map<std::string, HalfCutCounts> counts;
 			for (const auto & mipName : measured) {
-				counts[mipName].init(cuts.size());
+				counts[mipName].init(cuts.size(), maxCut);
 			}
 			ReadPrefixCounts r1Counts;
 			ReadPrefixCounts mateCounts;
@@ -338,6 +380,17 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 							mipCounts.r2Pass_[cutPos] += r2 ? 1 : 0;
 							mipCounts.bothPass_[cutPos] += r1 && r2 ? 1 : 0;
 						}
+						if (0 != stopAtHomopolymer) {
+							//R1 reads on from the extension arm, the part of the mate before its ligation arm is read back from the arm
+							const size_t r1At = firstHomopolymer(seq.seqBase_.seq_, layout.armEnd_, 1, maxCut, stopAtHomopolymer);
+							const size_t r2At = firstHomopolymer(seq.mateSeqBase_.seq_, static_cast<int64_t>(layout.ligStart_) - 1, -1, maxCut, stopAtHomopolymer);
+							if (r1At < maxCut) {
+								++mipCounts.r1Homopolymer_[r1At];
+							}
+							if (r2At < maxCut) {
+								++mipCounts.r2Homopolymer_[r2At];
+							}
+						}
 					}
 				}
 			}
@@ -376,7 +429,26 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 	auto insertBases = [&usedByArms](const Mip & mip, uint32_t readNum, uint32_t cut) -> int64_t {
 		return static_cast<int64_t>(cut) - static_cast<int64_t>(usedByArms(mip, readNum));
 	};
+	//where a half's homopolymer starts, in insert bases: where the earliest 5% of the pairs showing one have it, if at least
+	//homopolymerFrac of the pairs show one; -1 for none
+	auto homopolymerAt = [&](const std::vector<uint64_t> & firstAt, uint64_t pairs) -> int64_t {
+		const uint64_t showing = std::accumulate(firstAt.begin(), firstAt.end(), uint64_t { 0 });
+		if (0 == stopAtHomopolymer || 0 == showing || frac(showing, pairs) < homopolymerFrac) {
+			return -1;
+		}
+		uint64_t seen = 0;
+		for (size_t pos = 0; pos < firstAt.size(); ++pos) {
+			seen += firstAt[pos];
+			if (frac(seen, showing) >= 0.05) {
+				return static_cast<int64_t>(pos);
+			}
+		}
+		return -1;
+	};
+	auto homopolymerAtStr = [](int64_t at) { return at < 0 ? std::string("NA") : estd::to_string(at); };
 	uint32_t trimmedHalves = 0;
+	uint32_t homopolymerHalves = 0;
+	uint32_t nearArmHalves = 0;
 	uint32_t splitMips = 0;
 	{
 		auto cutsOut = openOut(cutsFnp);
@@ -392,38 +464,68 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 			VecStr sources;
 			std::vector<double> passAtCut;
 			std::vector<double> passLongest;
+			std::vector<int64_t> hpAt;
 			for (const uint32_t readNum : { 1U, 2U }) {
 				const auto & passes = 1 == readNum ? counts.r1Pass_ : counts.r2Pass_;
 				const uint32_t fixed = 1 == readNum ? mip.splitR1Length_ : mip.splitR2Length_;
+				hpAt.emplace_back(homopolymerAt(1 == readNum ? counts.r1Homopolymer_ : counts.r2Homopolymer_, counts.pairs_));
 				uint32_t cut = maxCut;
 				std::string source = "auto";
+				//the longest cut keeping at most maxInsert insert bases that reaches minHalfPass, otherwise the one with the most passing;
+				//at least minHalfInsert insert bases unless maxInsert is below that
+				auto pick = [&](int64_t maxInsert, bool & found) -> uint32_t {
+					const int64_t floor = maxInsert < static_cast<int64_t>(minHalfInsert) ? 1 : static_cast<int64_t>(minHalfInsert);
+					found = false;
+					uint32_t bestCut = 0;
+					uint64_t bestPass = 0;
+					for (size_t cutPos = 0; cutPos < cuts.size(); ++cutPos) {
+						const int64_t ins = insertBases(mip, readNum, cuts[cutPos]);
+						if (cuts[cutPos] > maxCut || ins < floor || ins > maxInsert) {
+							continue;
+						}
+						if (frac(passes[cutPos], counts.pairs_) >= minHalfPass) {
+							found = true;
+							return cuts[cutPos];
+						}
+						if (0 == bestCut || passes[cutPos] > bestPass) {
+							bestPass = passes[cutPos];
+							bestCut = cuts[cutPos];
+						}
+					}
+					return bestCut;
+				};
 				if (0 != fixed) {
 					cut = fixed;
 					source = "armsTable";
 				} else if (counts.pairs_ < minPairs) {
 					source = "fewPairs";
 				} else {
-					//the longest cut reaching minHalfPass, otherwise the one with the most passing
 					bool found = false;
-					uint32_t bestCut = maxCut;
-					uint64_t bestPass = 0;
-					for (size_t cutPos = 0; cutPos < cuts.size(); ++cutPos) {
-						if (cuts[cutPos] > maxCut || insertBases(mip, readNum, cuts[cutPos]) < static_cast<int64_t>(minHalfInsert)) {
-							continue;
+					const uint32_t free = pick(std::numeric_limits<int64_t>::max(), found);
+					cut = 0 == free ? maxCut : free;
+					source = found ? "auto" : "belowMinHalfPass";
+					//stop before the homopolymer; if it starts within the smallest step of the arm, keep the fewest insert bases tried
+					if (hpAt.back() >= 0 && insertBases(mip, readNum, cut) > hpAt.back()) {
+						uint32_t stopped = pick(hpAt.back(), found);
+						if (0 == stopped) {
+							for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
+								if (insertBases(mip, readNum, *it) >= 1) {
+									stopped = *it;
+									break;
+								}
+							}
 						}
-						if (frac(passes[cutPos], counts.pairs_) >= minHalfPass) {
-							cut = cuts[cutPos];
-							found = true;
-							break;
+						if (0 != stopped) {
+							cut = stopped;
+							++homopolymerHalves;
+							if (hpAt.back() < static_cast<int64_t>(mip.min_capture_length_)) {
+								//fewer insert bases before the homopolymer than the minimum capture length, so no read of this half passes
+								source = "homopolymerNearArm";
+								++nearArmHalves;
+							} else {
+								source = found ? "homopolymer" : "homopolymerBelowMinHalfPass";
+							}
 						}
-						if (passes[cutPos] > bestPass) {
-							bestPass = passes[cutPos];
-							bestCut = cuts[cutPos];
-						}
-					}
-					if (!found) {
-						cut = bestCut;
-						source = "belowMinHalfPass";
 					}
 				}
 				if (cut < maxCut) {
@@ -438,7 +540,9 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 			}
 			*cutsOut << njh::conToStr(toVecStr(mipName, mip.familyName_, chosen[0], chosen[1], sources[0], sources[1], counts.pairs_,
 					passAtCut[0], passAtCut[1], passLongest[0], passLongest[1],
-					insertBases(mip, 1, chosen[0]), insertBases(mip, 2, chosen[1])), "\t") << "\n";
+					insertBases(mip, 1, chosen[0]), insertBases(mip, 2, chosen[1]), homopolymerAtStr(hpAt[0]), homopolymerAtStr(hpAt[1]),
+					frac(std::accumulate(counts.r1Homopolymer_.begin(), counts.r1Homopolymer_.end(), uint64_t { 0 }), counts.pairs_),
+					frac(std::accumulate(counts.r2Homopolymer_.begin(), counts.r2Homopolymer_.end(), uint64_t { 0 }), counts.pairs_)), "\t") << "\n";
 		}
 	}
 	{
@@ -447,10 +551,12 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 		for (const auto & mipName : measured) {
 			const auto & mip = mips.mips_.at(mipName);
 			const auto & counts = totals.at(mipName);
+			const auto r1HpAt = homopolymerAtStr(homopolymerAt(counts.r1Homopolymer_, counts.pairs_));
+			const auto r2HpAt = homopolymerAtStr(homopolymerAt(counts.r2Homopolymer_, counts.pairs_));
 			for (size_t cutPos = 0; cutPos < cuts.size(); ++cutPos) {
 				*curvesOut << njh::conToStr(toVecStr(mipName, mip.familyName_, njh::boolToStr(mips.hasSplitTargets(mipName)), cuts[cutPos], counts.pairs_,
 						frac(counts.r1Pass_[cutPos], counts.pairs_), frac(counts.r2Pass_[cutPos], counts.pairs_), frac(counts.bothPass_[cutPos], counts.pairs_),
-						insertBases(mip, 1, cuts[cutPos]), insertBases(mip, 2, cuts[cutPos])), "\t") << "\n";
+						insertBases(mip, 1, cuts[cutPos]), insertBases(mip, 2, cuts[cutPos]), r1HpAt, r2HpAt), "\t") << "\n";
 			}
 		}
 	}
@@ -466,12 +572,18 @@ int mipsterAnalysisRunner::mipSplitCutLengths(const njh::progutils::CmdArgs & in
 		log["minHalfPass"] = minHalfPass;
 		log["splitMips"] = splitMips;
 		log["trimmedHalves"] = trimmedHalves;
+		log["stopAtHomopolymer"] = stopAtHomopolymer;
+		log["homopolymerFrac"] = homopolymerFrac;
+		log["homopolymerHalves"] = homopolymerHalves;
+		log["homopolymerNearArmHalves"] = nearArmHalves;
 		log["warnings"] = njh::json::toJson(allWarnings);
 		log["totalSecs"] = watch.totalTime();
 		*openOut(logFnp) << log << std::endl;
 	}
 	std::cout << splitMips << " mips analysed as R1/R2 halves, " << trimmedHalves << " of their " << 2 * splitMips
-			<< " halves cut shorter than " << maxCut << " (at least " << minHalfPass << " of pairs passing), from "
+			<< " halves cut shorter than " << maxCut << " (at least " << minHalfPass << " of pairs passing; " << homopolymerHalves
+			<< " stopped before a homopolymer of " << stopAtHomopolymer << "+ bases, " << nearArmHalves
+			<< " of them dropped as it starts within the minimum capture length of the arm), from "
 			<< totalPairs.load() << " pairs of " << sampleOrder.size() << " samples; see " << cutsFnp << std::endl;
 	return 0;
 }
