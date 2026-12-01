@@ -28,3 +28,4 @@
 #include "mipster/setUp.h"
 #include "mipster/filtering.h"
 #include "mipster/extraction.h"
+#include "mipster/clustering.h"

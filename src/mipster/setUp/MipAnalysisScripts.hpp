@@ -58,4 +58,32 @@ struct MipAnalysisScriptsPars {
  */
 void writeMipAnalysisScripts(const MipAnalysisScriptsPars & pars);
 
+struct MipSlimAnalysisScriptsPars {
+	std::string program;             //!< the MIPWrangler executable to call
+	bfs::path masterDir;
+	bfs::path scriptsDir;
+	uint32_t numThreads = 1;
+	VecStr samples;
+	VecStr mipFamilies;
+	uint32_t familiesPerBatch = 64;
+	bool noContamCorrection = false;
+	uint32_t allowableErrors = 6;
+	uint32_t wiggleRoom = 0;
+	uint32_t minCaptureLength = 30;
+	bfs::path samplesMeta;
+	bfs::path expectedTargets;       //!< expectedTargets.tsv from --genomeDir, for mipMergeBatches' overlap report
+	std::string processSampleArgs;   //!< extra arguments for mipProcessSample
+	bool autoSplitCuts = false;      //!< run mipSplitCutLengths first and give its cuts to mipProcessSample
+	uint32_t splitReadLength = 0;    //!< the longest cut for mipSplitCutLengths
+	std::string splitCutArgs;        //!< extra arguments for mipSplitCutLengths
+	std::string contamCorrectionArgs;
+	std::string clusteringArgs;
+	std::string popClusteringArgs;
+};
+
+/**@brief Write the scripts for the slim pipeline (mipProcessSample per sample, mipPopulationClusteringBatch per batch of
+ * families, mipMergeBatches), the command files and scripts/runAnalysis.sh
+ */
+void writeMipSlimAnalysisScripts(const MipSlimAnalysisScriptsPars & pars);
+
 }  // namespace njhseq

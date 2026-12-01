@@ -39,7 +39,20 @@ public:
 	 * @param mipArmIdFile The id file that holds all the info for the mips
 	 * @param allowableArmError The number of errors to allow in arms
 	 */
+	/**
+	 * @param mipArmIdFile the mip arms table, or several separated by commas (e.g. combined panels)
+	 * @param allowableArmError the number of errors allowed in the arms
+	 */
 	MipCollection(const bfs::path & mipArmIdFile, uint32_t allowableArmError);
+
+	/**@brief read one or several (comma separated) mip arms tables into one table with all their columns
+	 *
+	 * @param mipArmIdFiles the tables
+	 * @param rowSources the table each row came from
+	 */
+	static table readArmsTables(const bfs::path & mipArmIdFiles, VecStr & rowSources);
+	/**@brief write one or several (comma separated) mip arms tables as one table */
+	static void writeCombinedArmsTable(const bfs::path & mipArmIdFiles, const OutOptions & outOpts);
 
 	bfs::path mipArmIdFnp_;/**< The file info was read from*/
 	uint32_t allowableArmError_; /**< allowable error in the arms*/
@@ -58,6 +71,31 @@ public:
 	VecStr getMipFamilies() const;
 	VecStr getMipTars() const;
 	VecStr getMipRegionsForFams(const VecStr & mipFams) const;
+
+	/**@name Split targets
+	 * A mip whose only allowed read pair overlap is NoOverlap can't be stitched, so each of its pairs is analysed as
+	 * two halves: R1 after the extension arm and R2 before the ligation arm, as the targets <family>-R1 and
+	 * <family>-R2 (mip ids with -R1/-R2 before _ref). They're made when the arms are read, so every program reading
+	 * the same arms table has them; reads are only ever assigned to the parent mip.
+	 */
+	///@{
+	std::unordered_map<std::string, std::pair<std::string, std::string>> splitTargetsOf_; //!< parent mip -> (R1 half, R2 half)
+	std::unordered_map<std::string, std::pair<std::string, uint32_t>> splitParentOf_; //!< half -> (parent mip, 1 or 2)
+	[[nodiscard]] bool isSplitTarget(const std::string & mipTar) const;
+	[[nodiscard]] bool hasSplitTargets(const std::string & mipTar) const;
+	//! all targets but the split halves, the ones reads are assigned to
+	[[nodiscard]] VecStr getExtractionMipTars() const;
+	/**@brief Set the halves' cut lengths from a table (mip_id, r1Cut, r2Cut; the splitCutLengths.tsv of mipSplitCutLengths)
+	 * for the mips that don't have them in the arms table; rows for mips that aren't split are skipped
+	 * @return the number of cuts set
+	 */
+	uint32_t setSplitCutLengths(const bfs::path & cutsFnp);
+	//! the families plus the families of their split halves
+	[[nodiscard]] VecStr addSplitFamilies(const VecStr & families) const;
+	//! the families without the families of split halves, which go with their parent's family
+	[[nodiscard]] VecStr removeSplitFamilies(const VecStr & families) const;
+	[[nodiscard]] static std::string splitTargetName(const std::string & name, uint32_t readNum);
+	///@}
 
 	std::string getFamilyForTarget(const std::string & mipTarget) const;
 

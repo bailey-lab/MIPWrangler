@@ -50,6 +50,9 @@ void SinlgeMipExtractInfo::increaseCount(extractCase eCase) {
 	case extractCase::BADSTITCH:
 		++badStitch_;
 		break;
+	case extractCase::ARMDIMER:
+		++armDimer_;
+		break;
 	case extractCase::NONE:
 		ss << __PRETTY_FUNCTION__ << ": Error, no case set" << std::endl;
 		throw std::runtime_error { ss.str() };
@@ -83,6 +86,9 @@ std::string SinlgeMipExtractInfo::getNameForCase(extractCase eCase) {
 	case extractCase::BADSTITCH:
 		ret = "_badStitch";
 		break;
+	case extractCase::ARMDIMER:
+		ret = "_armDimer";
+		break;
 	case extractCase::NONE:
 		ss << __PRETTY_FUNCTION__ << ": Error, no case set" << std::endl;
 		throw std::runtime_error { ss.str() };
@@ -107,7 +113,8 @@ VecStr SinlgeMipExtractInfo::toVecStrHeader(uint32_t minLen, const std::string &
 		"failedMinLen(<" + estd::to_string(minLen) + ")",
 		 qualCheckStr,
 		"containsNs",
-		"badStitch"
+		"badStitch",
+		"armDimer"
 	};
 }
 
@@ -119,11 +126,12 @@ VecStr SinlgeMipExtractInfo::toVecStr() const {
 			getPercentageString(failedMinLen_, total),
 			getPercentageString(failedQual_, total),
 			getPercentageString(containsNs_, total),
-			getPercentageString(badStitch_, total));
+			getPercentageString(badStitch_, total),
+			getPercentageString(armDimer_, total));
 }
 
 uint32_t SinlgeMipExtractInfo::getTotal() const {
-	return good_ + failedLig_ + failedMinLen_ + failedQual_ + containsNs_ + badStitch_;
+	return good_ + failedLig_ + failedMinLen_ + failedQual_ + containsNs_ + badStitch_ + armDimer_;
 }
 
 }

@@ -74,11 +74,14 @@ bfs::path SetUpMaster::getMipSerDir() const{
 }
 
 void SetUpMaster::setMipArmFnp(const bfs::path & mipArmFnp) {
-	if(!bfs::exists(mipArmFnp)){
-		std::stringstream ss;
-		ss << "Error in " << __PRETTY_FUNCTION__ << " " << mipArmFnp
-				<< " doesn't exist" << std::endl;
-		throw std::runtime_error { ss.str() };
+	//can be several arms tables separated by commas
+	for (const auto & fnp : njh::tokenizeString(mipArmFnp.string(), ",")) {
+		if(!bfs::exists(fnp)){
+			std::stringstream ss;
+			ss << "Error in " << __PRETTY_FUNCTION__ << " " << fnp
+					<< " doesn't exist" << std::endl;
+			throw std::runtime_error { ss.str() };
+		}
 	}
 	mipArmFnp_ = mipArmFnp;
 }
@@ -302,6 +305,8 @@ void SetUpMaster::createPopClusMipDirs(uint32_t numThreads) const {
 void SetUpMaster::loadMipsSampsInfo(uint32_t allowableArmErrors){
 	mips_ = std::make_shared<MipCollection>(mipArmFnp_, allowableArmErrors);
 	names_ = std::make_shared<MipsSamplesNames>(mipsSampsNamesFnp_);
+	//mips that can't be stitched are analysed as R1 and R2 halves, their families come with the parent's
+	names_->mips_ = mips_->addSplitFamilies(names_->mips_);
 }
 
 void SetUpMaster::checkDirStructThrow(const std::string & funcName) const{

@@ -53,5 +53,13 @@ bool removeIntermediateDir(const bfs::path & dirName){
 	return res.removed_;
 }
 
+void ensureDirectory(const bfs::path & dirName){
+	boost::system::error_code ec;
+	bfs::create_directories(dirName, ec);
+	if(!bfs::is_directory(dirName)){
+		throw std::runtime_error{njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, couldn't make directory ", dirName, ": ", ec.message())};
+	}
+}
+
 }  // namespace njhseq
 

@@ -25,6 +25,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "mipster/setUp/ExpectedTargets.hpp"
 
 
 namespace njhseq {
@@ -172,6 +173,12 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 		mipMaster.setMetaData(pars.sampleMetaFnp);
 	}
 	mipMaster.createDirStructSkeleton();
+	//write the arms (one table or several comma separated ones) as resources/mip_arm_id.tab.txt and use that from here on
+	{
+		auto combinedArmsFnp = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt");
+		MipCollection::writeCombinedArmsTable(pars.mipArmsFileName, OutOptions(combinedArmsFnp));
+		mipMaster.setMipArmFnp(combinedArmsFnp);
+	}
 	auto warnings = mipMaster.checkDirStruct();
 	if (!warnings.empty()) {
 		//the directory was just created by this run, remove it so the setup can be re-run after fixing the inputs
@@ -311,7 +318,6 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 	}
 
 	//copy over resources;
-	bfs::copy_file(pars.mipArmsFileName, njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "mip_arm_id.tab.txt"));
 	njh::files::makeDirP(njh::files::MkdirPar(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "sampleExtractInfo")));
 	std::ofstream outSamplesFoundFile;
 	openTextFile(outSamplesFoundFile,OutOptions(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "sampleExtractInfo/outSamplesFound.tab.txt")));
@@ -407,6 +413,20 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(pars.wiggleRoom, "--wiggleRoom", "Amount of bases to allow the arms including barcode to be from the front of the read, used for both extraction and barcode correction");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
 	setUp.setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep the intermediate files of each step");
+	std::string pipeline = "legacy";
+	uint32_t familiesPerBatch = 64;
+	std::string processSampleArgs;
+	setUp.setOption(pipeline, "--pipeline", "Which pipeline to write scripts for: legacy (scripts/run_restOfAnalysis.sh, a directory per sample and mip) or slim (scripts/runAnalysis.sh, a few files per sample and a PMO)");
+	setUp.setOption(familiesPerBatch, "--familiesPerBatch", "For the slim pipeline, the number of mip families population clustered together in a batch");
+	setUp.setOption(processSampleArgs, "--processSampleArgs", "For the slim pipeline, extra arguments for mipProcessSample");
+	bool noAutoSplitCuts = false;
+	std::string splitCutArgs;
+	setUp.setOption(noAutoSplitCuts, "--noAutoSplitCuts", "For the slim pipeline, don't pick the cut of each R1/R2 half from the reads (mipSplitCutLengths); halves without split_r1_length/split_r2_length in the arms table are cut to the read length");
+	setUp.setOption(splitCutArgs, "--splitCutArgs", "For the slim pipeline, extra arguments for mipSplitCutLengths (e.g. --minHalfPass 0.8); give it quality options given in --processSampleArgs too");
+	if ("legacy" != pipeline && "slim" != pipeline) {
+		setUp.failed_ = true;
+		setUp.addWarning("--pipeline should be legacy or slim, not " + pipeline);
+	}
 	bool noContamCorrection = false;
 	std::string extractionArgs;
 	std::string barcodeCorrectionArgs;
@@ -419,6 +439,22 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments to add to the contamination correction step script (mipCorrectForContamWithSameBarcodesMultiple)");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments to add to the clustering step script (mipClusteringMultiple)");
 	setUp.setOption(popClusteringArgs, "--popClusteringArgs", "Extra arguments to add to the population clustering step script (mipPopulationClusteringMultiple)");
+	ExpectedTargetsPars expectedPars;
+	bool overwriteOverlapStatuses = false;
+	uint32_t readLength = 0;
+	uint32_t readTrim = 1;
+	setUp.setOption(expectedPars.extractPars_.pars.genomeDir_, "--genomeDir",
+			"Directory of genomes (fasta + bowtie2 index) to find each mip's capture in; the expected read pair overlaps are then set in pairOverlapStatusesAllowed (resources/expectedTargets/ has the details)");
+	setUp.setOption(expectedPars.extractPars_.pars.primaryGenome_, "--primaryGenome", "With --genomeDir, the primary genome");
+	setUp.setOption(expectedPars.extractPars_.selectedGenomesStr, "--selectedGenomes", "With --genomeDir, the genomes to use, separated by commas, all fastas in --genomeDir by default");
+	setUp.setOption(overwriteOverlapStatuses, "--overwriteOverlapStatuses", "With --genomeDir, replace overlap statuses already in the arms table, otherwise only empty or NA cells are filled");
+	setUp.setOption(readLength, "--readLength", "The read length, for --genomeDir and the R1/R2 halves of mips that can't be stitched; measured from the fastqs by default (the shortest if they differ, with a warning)");
+	setUp.setOption(readTrim, "--readTrim", "With --genomeDir, bases trimmed off the end of each read before stitching (mipProcessSample --r1Trim/--r2Trim)");
+	bool useBowtie2 = false;
+	setUp.setOption(useBowtie2, "--useBowtie2", "With --genomeDir, find the arms with bowtie2 instead of blastn (blastn, the default, needs <genome>_blastdb databases next to the genomes and is much faster)");
+	if (useBowtie2) {
+		expectedPars.extractPars_.useBlast = false;
+	}
 	setUp.finishSetUp(std::cout);
 	//check for required external programs
 
@@ -435,6 +471,12 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		mipMaster.setMetaData(pars.sampleMetaFnp);
 	}
 	mipMaster.createDirStructSkeleton();
+	//write the arms (one table or several comma separated ones) as resources/mip_arm_id.tab.txt and use that from here on
+	{
+		auto combinedArmsFnp = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt");
+		MipCollection::writeCombinedArmsTable(pars.mipArmsFileName, OutOptions(combinedArmsFnp));
+		mipMaster.setMipArmFnp(combinedArmsFnp);
+	}
 	auto warnings = mipMaster.checkDirStruct();
 	if (!warnings.empty()) {
 		//the directory was just created by this run, remove it so the setup can be re-run after fixing the inputs
@@ -533,6 +575,80 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		}
 	}
 
+	//the read length decides which mips can be stitched and how the R1/R2 halves of the ones that can't are cut, the same for every sample;
+	//a mix of read lengths means sets sequenced differently, which should be separate projects
+	uint32_t rawReadLength = readLength;
+	{
+		std::vector<bfs::path> fastqs;
+		for (const auto & samp : keys) {
+			for (const auto & f : readPairs.at(samp)) {
+				fastqs.emplace_back(f);
+			}
+		}
+		auto byLength = measureReadLengths(fastqs, 1000, pars.numThreads);
+		byLength.erase(0);
+		if (byLength.size() > 1) {
+			std::cerr << "Warning: the fastqs have a mix of read lengths:" << std::endl;
+			for (const auto & lenFiles : byLength) {
+				VecStr names;
+				for (const auto & f : lenFiles.second) {
+					names.emplace_back(f.filename().string());
+				}
+				njh::sort(names);
+				std::cerr << "  " << lenFiles.first << " bp: " << names.size() << " fastqs ("
+						<< njh::conToStr(VecStr(names.begin(), names.begin() + std::min<size_t>(3, names.size())), ", ") << (names.size() > 3 ? ", ..." : "") << ")" << std::endl;
+			}
+			std::cerr << "The read length decides which mips can be stitched and how the halves of the ones that can't are cut, "
+					<< "so sets sequenced with different read lengths should be analysed separately as different projects. Here the shortest reads are used." << std::endl;
+		}
+		if (0 == rawReadLength && !byLength.empty()) {
+			rawReadLength = byLength.begin()->first;
+		}
+	}
+
+	//expected read pair overlaps from the mips' captures in the genomes
+	if (!expectedPars.extractPars_.pars.genomeDir_.empty()) {
+		try {
+			expectedPars.readLength_ = rawReadLength > readTrim ? rawReadLength - readTrim : 0;
+			expectedPars.outDir_ = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "expectedTargets");
+			expectedPars.extractPars_.pars.numThreads_ = pars.numThreads;
+			expectedPars.extractPars_.verbose_ = setUp.pars_.verbose_;
+			auto expected = determineExpectedTargets(*mipMaster.mips_, expectedPars);
+			const auto armsFnp = njh::files::make_path(mipMaster.directoryMaster_.resourceDir_, "mip_arm_id.tab.txt");
+			const auto setCount = setOverlapStatusesInArmsTable(armsFnp, expected, overwriteOverlapStatuses);
+			std::cout << "Expected read pair overlaps: read length " << rawReadLength << " (" << expectedPars.readLength_ << " after trimming), "
+					<< expected.size() << " of " << mipMaster.mips_->getMipTars().size() << " mips found in the genomes, statuses set for " << setCount
+					<< (overwriteOverlapStatuses ? "" : " (cells already in the arms table kept)") << std::endl;
+		} catch (const std::exception & e) {
+			njh::files::rmDirForceRetry(mipMaster.directoryMaster_.masterDir_);
+			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error working out the expected overlaps from --genomeDir ",
+					expectedPars.extractPars_.pars.genomeDir_, ": ", e.what()) };
+		}
+	}
+
+	//reload the arms as they'll be used (statuses from the genomes, R1/R2 halves of mips that can't be stitched)
+	mipMaster.loadMipsSampsInfo(pars.allowableErrors);
+	mipMaster.mips_->setAllMinCaptureLength(pars.minCaptureLength);
+	mipMaster.mips_->setAllWiggleRoomInArm(pars.wiggleRoom);
+	std::string splitArgs;
+	uint32_t splitReadLength = 0;
+	bool autoSplitCuts = false;
+	if (!mipMaster.mips_->splitTargetsOf_.empty()) {
+		splitReadLength = rawReadLength > readTrim ? rawReadLength - readTrim : rawReadLength;
+		splitArgs = njh::pasteAsStr("--splitReadLength ", splitReadLength);
+		//halves whose cut isn't fixed in the arms table
+		uint32_t unfixed = 0;
+		for (const auto & parent : mipMaster.mips_->splitTargetsOf_) {
+			const auto & mip = mipMaster.mips_->mips_.at(parent.first);
+			unfixed += (0 == mip.splitR1Length_ ? 1 : 0) + (0 == mip.splitR2Length_ ? 1 : 0);
+		}
+		autoSplitCuts = "slim" == pipeline && !noAutoSplitCuts && unfixed > 0;
+		std::cout << mipMaster.mips_->splitTargetsOf_.size() << " mips can't be stitched (NoOverlap) and are analysed as R1 and R2 halves, "
+				<< 2 * mipMaster.mips_->splitTargetsOf_.size() - unfixed << " halves with a cut in the arms table, the rest "
+				<< (autoSplitCuts ? njh::pasteAsStr("cut where enough reads pass quality and before long homopolymers (mipSplitCutLengths in runAnalysis.sh, at most ", splitReadLength, " bases)")
+						: njh::pasteAsStr("cut to ", splitReadLength, " bases")) << std::endl;
+	}
+
 	Json::Value logs;
 	logs["mainCommand"] = setUp.commands_.commandLine_;
 	std::mutex logsMut;
@@ -540,13 +656,14 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 
 
 	//copy over resources;
-	bfs::copy_file(pars.mipArmsFileName, njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "mip_arm_id.tab.txt"));
 	OutputStream allMipsSamplesFile(OutOptions(njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "allMipsSamplesNames.tab.txt")));
 	MipsSamplesNames goodSamples = *mipMaster.names_;
 	goodSamples.setSamples(keys);
 	goodSamples.write(allMipsSamplesFile);
 	bfs::copy_file(pars.mipsSamplesFile,njh::files::join(mipMaster.directoryMaster_.resourceDir_.string(), "original_allMipsSamplesNames.tab.txt"));
-	mipMaster.createPopClusMipDirs(pars.numThreads);
+	if ("legacy" == pipeline) {
+		mipMaster.createPopClusMipDirs(pars.numThreads);
+	}
 
 	if (nullptr != mipMaster.meta_) {
 		bfs::copy_file(mipMaster.meta_->groupingsFile_,
@@ -554,7 +671,41 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 																				 "resources", "samplesMeta.tab.txt"));
 	}
 	// set up scripts
-	{
+	if ("slim" == pipeline) {
+		MipSlimAnalysisScriptsPars scriptPars;
+		scriptPars.program = setUp.commands_.masterProgramRaw_;
+		scriptPars.masterDir = mipMaster.directoryMaster_.masterDir_;
+		scriptPars.scriptsDir = mipMaster.directoryMaster_.scriptsDir_;
+		scriptPars.numThreads = pars.numThreads;
+		scriptPars.samples = keys;
+		//a batch adds the split halves of its families itself, so they're left out here to stay in their parent's batch
+		scriptPars.mipFamilies = mipMaster.mips_->removeSplitFamilies(mipMaster.getAllMipFamilies());
+		scriptPars.familiesPerBatch = familiesPerBatch;
+		scriptPars.noContamCorrection = noContamCorrection;
+		scriptPars.allowableErrors = pars.allowableErrors;
+		scriptPars.wiggleRoom = pars.wiggleRoom;
+		scriptPars.minCaptureLength = pars.minCaptureLength;
+		if (nullptr != mipMaster.meta_) {
+			scriptPars.samplesMeta = njh::files::make_path(mipMaster.directoryMaster_.masterDir_, "resources", "samplesMeta.tab.txt");
+		}
+		if (!expectedPars.outDir_.empty()) {
+			scriptPars.expectedTargets = njh::files::make_path(expectedPars.outDir_, "expectedTargets.tsv");
+		}
+		VecStr extraArgs;
+		for (const auto & args : {splitArgs, processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
+			if (!args.empty()) {
+				extraArgs.emplace_back(args);
+			}
+		}
+		scriptPars.processSampleArgs = njh::conToStr(extraArgs, " ");
+		scriptPars.autoSplitCuts = autoSplitCuts;
+		scriptPars.splitReadLength = splitReadLength;
+		scriptPars.splitCutArgs = splitCutArgs;
+		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
+		scriptPars.clusteringArgs = clusteringArgs;
+		scriptPars.popClusteringArgs = popClusteringArgs;
+		writeMipSlimAnalysisScripts(scriptPars);
+	} else {
 		MipAnalysisScriptsPars scriptPars;
 		scriptPars.program = setUp.commands_.masterProgramRaw_;
 		scriptPars.masterDir = mipMaster.directoryMaster_.masterDir_;
@@ -568,7 +719,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		scriptPars.wiggleRoom = pars.wiggleRoom;
 		scriptPars.minCaptureLength = pars.minCaptureLength;
 		scriptPars.refDir = pars.refDir;
-		scriptPars.extractionArgs = extractionArgs;
+		scriptPars.extractionArgs = njh::conToStr(VecStr{splitArgs, extractionArgs}, " ");
 		scriptPars.barcodeCorrectionArgs = barcodeCorrectionArgs;
 		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
 		scriptPars.clusteringArgs = clusteringArgs;
@@ -619,6 +770,11 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 	setUp.setOption(pars.wiggleRoom, "--wiggleRoom",
 									"Amount of bases to allow the arms including barcode to be from the front of the read");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
+	setUp.setOption(pars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(pars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
+	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
+	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
+	setUp.setOption(pars.armDimerMaxOverlap, "--armDimerMaxOverlap", "The most bases a ligation arm can start before the end of the extension arm (the arms overlap) for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setUp.setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
 	setUp.setOption(pars.seqOutCacheLimit_, "--seqOutCacheLimit", "Seq Out Cache Limit when extracting");
@@ -819,6 +975,11 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 	setUp.setOption(pars.wiggleRoom, "--wiggleRoom",
 						"Amount of bases to allow the arms including barcode to be from the front of the read");
 	setUp.setOption(pars.minCaptureLength, "--minCaptureLength", "Minimum Capture Length cut off, captures below this will be thrown out, can be set for each mip individually in mip table");
+	setUp.setOption(pars.noArmDimerCheck, "--noArmDimerCheck", "Don't look for arm dimers, pairs where an extension arm is followed (almost) directly by a ligation arm with no capture");
+	setUp.setOption(pars.splitReadLength, "--splitReadLength", "For mips analysed as R1/R2 halves (NoOverlap in pairOverlapStatusesAllowed), the read length the halves are cut to, barcode and arm included; reads shorter than this fail that half");
+	setUp.setOption(pars.armDimerAllowableErrors, "--armDimerAllowableErrors", "The most mismatches allowed in each arm when checking for arm dimers (both arms are in the high quality start of the reads); tandem repeats can look like an arm if this is high");
+	setUp.setOption(pars.armDimerMaxInsert, "--armDimerMaxInsert", "The most bases between the extension arm and a ligation arm for a pair to count as an arm dimer");
+	setUp.setOption(pars.armDimerMaxOverlap, "--armDimerMaxOverlap", "The most bases a ligation arm can start before the end of the extension arm (the arms overlap) for a pair to count as an arm dimer");
 	setUp.setOption(pars.seqFileSuffix, "--seqFileSuffix", "The ending of the sequence append to sample name");
 	setUp.setOption(pars.fileOpenLimit_, "--fileOpenLimit", "Number of file allowed to open by one process");
 	setUp.setOption(pars.seqOutCacheLimit_, "--seqOutCacheLimit", "Seq Out Cache Limit when extracting");

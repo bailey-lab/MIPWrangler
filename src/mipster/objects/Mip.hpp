@@ -72,12 +72,24 @@ public:
 	uint32_t allowableErrors_ = 0;
 	uint32_t wiggleRoomArm_ = 0;
 	uint32_t min_capture_length_ = std::numeric_limits<uint32_t>::max();
+	//! for a mip analysed as R1/R2 halves, the read length the R1 and R2 halves are cut to (barcode and arm included), 0 for the run's default
+	uint32_t splitR1Length_ = 0;
+	uint32_t splitR2Length_ = 0;
+	//! the cut of the R1 (readNum 1) or R2 half, defaultCut when the mip doesn't set one
+	[[nodiscard]] uint32_t splitCut(uint32_t readNum, uint32_t defaultCut) const {
+		const uint32_t cut = 1 == readNum ? splitR1Length_ : splitR2Length_;
+		return 0 == cut ? defaultCut : cut;
+	}
 
 	void setAllowableErrorInArm(uint32_t allowableErrors);
 	void setWiggleRoomInArm(uint32_t wiggleRoom);
 	void setMinCaptureLength(uint32_t min_capture_length);
 
 	[[nodiscard]] std::vector<ArmPosScore> getPossibleExtArmPos(const seqInfo & read) const;
+	/**@brief A fast check (no allocations) of whether getPossibleExtArmPos(read) would find anything, gives the same answer
+	 *
+	 */
+	[[nodiscard]] bool hasPossibleExtArm(const std::string & seq) const;
 	[[nodiscard]] std::vector<ArmPosScore> getPossibleLigArmPos(const seqInfo & read) const;
 	[[nodiscard]] std::vector<ArmPosScore> getPossibleLigArmPosFront(const seqInfo & read) const;
 

@@ -97,6 +97,7 @@ table MipExtractionStats::outputContentsSummary(const MipCollection & mips){
 		total.failedMinLen_ += stats_[k].failedMinLen_;
 		total.containsNs_ += stats_[k].containsNs_;
 		total.badStitch_ += stats_[k].badStitch_;
+		total.armDimer_ += stats_[k].armDimer_;
 	}
 	uint32_t grandTotal = total.getTotal() + totalUnmatched_
 			+ smallFragmentCount_ + indeterminate_;
@@ -123,6 +124,7 @@ std::vector<VecStr> MipExtractionStats::outputContents(const MipCollection & mip
 		total.failedMinLen_ += stats_[k].failedMinLen_;
 		total.containsNs_ += stats_[k].containsNs_;
 		total.badStitch_ += stats_[k].badStitch_;
+		total.armDimer_ += stats_[k].armDimer_;
 		ret.emplace_back(
 				concatVecs(VecStr {sampName_, k, mips.getFamilyForTarget(k) },
 						stats_[k].toVecStr()));
@@ -130,13 +132,13 @@ std::vector<VecStr> MipExtractionStats::outputContents(const MipCollection & mip
 	uint32_t grandTotal = total.getTotal() + totalUnmatched_
 			+ smallFragmentCount_ + indeterminate_;
 	ret.emplace_back(concatVecs(VecStr { sampName_,"indeterminate", "indeterminate" }, VecStr {
-			getPercentageString(indeterminate_, grandTotal), "0", "0", "0", "0", "0", "0"  }));
+			getPercentageString(indeterminate_, grandTotal), "0", "0", "0", "0", "0", "0", "0"  }));
 	ret.emplace_back(concatVecs(VecStr { sampName_,"unmatched", "unmatched" }, VecStr {
-			getPercentageString(totalUnmatched_, grandTotal), "0", "0", "0", "0", "0", "0"  }));
+			getPercentageString(totalUnmatched_, grandTotal), "0", "0", "0", "0", "0", "0", "0"  }));
 	ret.emplace_back(
 			concatVecs(VecStr { sampName_,"smallFragment", "smallFragment" }, VecStr {
 					getPercentageString(smallFragmentCount_, grandTotal), "0", "0", "0", "0",
-					"0", "0"  }));
+					"0", "0", "0"  }));
 	ret.emplace_back(
 			concatVecs(VecStr { sampName_,"total", "total" },
 					toVecStr(grandTotal, getPercentageString(total.good_, grandTotal),
@@ -144,7 +146,8 @@ std::vector<VecStr> MipExtractionStats::outputContents(const MipCollection & mip
 							getPercentageString(total.failedMinLen_, grandTotal),
 							getPercentageString(total.failedQual_, grandTotal),
 							getPercentageString(total.containsNs_, grandTotal),
-							getPercentageString(total.badStitch_, grandTotal))));
+							getPercentageString(total.badStitch_, grandTotal),
+							getPercentageString(total.armDimer_, grandTotal))));
 	return ret;
 }
 

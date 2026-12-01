@@ -38,6 +38,7 @@ class SinlgeMipExtractInfo {
 	uint32_t failedLig_ = 0;
 	uint32_t containsNs_ = 0;
 	uint32_t badStitch_ = 0;
+	uint32_t armDimer_ = 0;
 public:
 	friend class MipExtractionStats;
 	enum class extractCase {
@@ -49,6 +50,7 @@ public:
 		QUALITYFAILED,
 		CONTAMINATION,
 		BADSTITCH,
+		ARMDIMER, //!< an extension arm joined (almost) directly to a ligation arm, no capture
 		NONE
 	};
 
@@ -58,6 +60,14 @@ public:
 	VecStr toVecStr() const;
 	static VecStr toVecStrHeader(uint32_t minLen, const std::string & qualCheckStr);
 	uint32_t getTotal() const;
+
+	uint32_t good() const { return good_; }
+	uint32_t failedMinLen() const { return failedMinLen_; }
+	uint32_t failedQual() const { return failedQual_; }
+	uint32_t failedLig() const { return failedLig_; }
+	uint32_t containsNs() const { return containsNs_; }
+	uint32_t badStitch() const { return badStitch_; }
+	uint32_t armDimer() const { return armDimer_; }
 };
 
 }

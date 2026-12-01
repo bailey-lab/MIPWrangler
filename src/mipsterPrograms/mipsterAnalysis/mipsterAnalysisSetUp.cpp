@@ -372,9 +372,11 @@ void mipsterAnalysisSetUp::setUpMipPopulationClustering(
   setOption(pars.fracCutoff, "-fraccutoff", "PopulationClusteringFractionCutoff");
   pars.differentPar = setOption(pars.parametersPopulation, "--popPar",
       "ParametersForPopulationCollapse");
-  setOption(pars_.chiOpts_.checkChimeras_, "-markChimeras", "MarkChimeras");
+  setOption(pars_.chiOpts_.checkChimeras_, "-markChimeras", "Mark chimeras (made from two more common haplotypes) in each sample, which are then removed unless -keepChimeras");
   setOption(pars.keepChimeras, "-keepChimeras", "KeepChimeras");
-  setOption(pars_.chiOpts_.parentFreqs_, "-parfreqs", "ParentFrequence_multiplier_cutoff");
+  //a chimera's possible parents need at least this many times its count, stricter for mips than njhseq's default of 2
+  pars_.chiOpts_.parentFreqs_ = 5;
+  setOption(pars_.chiOpts_.parentFreqs_, "-parfreqs", "With -markChimeras, a chimera's possible parents need at least this many times its count");
 
 
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
@@ -436,9 +438,11 @@ void mipsterAnalysisSetUp::setUpMipPopulationClusteringMultiple(
   setOption(pars.fracCutoff, "-fraccutoff", "PopulationClusteringFractionCutoff");
   pars.differentPar = setOption(pars.parametersPopulation, "-poppar",
       "ParametersForPopulationCollapse");
-  setOption(pars_.chiOpts_.checkChimeras_, "-markChimeras", "MarkChimeras");
+  setOption(pars_.chiOpts_.checkChimeras_, "-markChimeras", "Mark chimeras (made from two more common haplotypes) in each sample, which are then removed unless -keepChimeras");
   setOption(pars.keepChimeras, "-keepChimeras", "KeepChimeras");
-  setOption(pars_.chiOpts_.parentFreqs_, "-parfreqs", "ParentFrequence_multiplier_cutoff");
+  //a chimera's possible parents need at least this many times its count, stricter for mips than njhseq's default of 2
+  pars_.chiOpts_.parentFreqs_ = 5;
+  setOption(pars_.chiOpts_.parentFreqs_, "-parfreqs", "With -markChimeras, a chimera's possible parents need at least this many times its count");
 
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
   setOption(pars.writeSampleDirs, "--writeSampleDirs", "Write the per sample directories under samplesOutput/ (always written with --keepIntermediateFiles), otherwise each sample's final haplotypes are only in sampleFinalHaplotypes.fastq.gz");

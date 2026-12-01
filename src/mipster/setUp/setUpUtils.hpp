@@ -40,6 +40,12 @@ bool checkForFileDirExistence(const bfs::path & fnp, VecStr & warnings);
  */
 bool removeIntermediateDir(const bfs::path & dirName);
 
+/**@brief Make a directory and its parents, fine if it already exists or another process makes it at the same time
+ *
+ * @param dirName the directory to make
+ */
+void ensureDirectory(const bfs::path & dirName);
+
 
 
 

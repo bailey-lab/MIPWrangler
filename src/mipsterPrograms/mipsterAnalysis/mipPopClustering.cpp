@@ -46,21 +46,20 @@ void runPopClusForMip(const MipFamSamp & mipSamp,
 	VecStr foundSamples;
 	SeqIOOptions genOpts = SeqIOOptions::genFastqInGz("", true);
 
+	std::vector<MipSampleClustersInput> sampleInputs;
 	for (const auto& samp : mipSamps.samples_) {
 		SampleDirectoryMaster sampDirMaster(directoryMaster, MipFamSamp("", samp));
-		SeqIOOptions opts = SeqIOOptions::genFastqInGz(sampDirMaster.getClusteredHapFnp(pars.mipName).string(), true);
+		SeqIOOptions opts = genOpts;
+		opts.firstName_ = sampDirMaster.getClusteredHapFnp(pars.mipName);
 		if(bfs::exists(opts.firstName_)){
 			SeqInput reader(opts);
-			reader.openIn();
-			seqInfo seq;
-			while(reader.readNextRead(seq)){
-				readVec::getMaxLength(seq, maxSize);
-			}
+			sampleInputs.emplace_back(MipSampleClustersInput{samp, reader.readAllReads<seqInfo>()});
 			foundSamples.emplace_back(samp);
 		}else{
 			missingSamples.emplace_back(samp);
 		}
 	}
+	maxSize = maxClusterLength(sampleInputs);
 
 	if(foundSamples.empty()){
 		if(seqPars.verbose_){
@@ -72,13 +71,6 @@ void runPopClusForMip(const MipFamSamp & mipSamp,
     logfile << "Run Length: " << watch.totalTimeFormatted(6) << std::endl;
     logfile << "No reads for mip: " << mipSamp.mipFam_ << std::endl;
 		return;
-	}
-	//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-	// reading expected sequences to compare to
-	bool checkingExpected = !pars.refIoOptions.firstName_.empty();
-	std::vector<readObject> expectedSeqs;
-	if (checkingExpected) {
-		expectedSeqs = SeqInput::getReferenceSeq(pars.refIoOptions, maxSize);
 	}
 	// create aligner class object
 	// Hard-coded parameters for alignment parameters follow follow:
@@ -93,7 +85,6 @@ void runPopClusForMip(const MipFamSamp & mipSamp,
 					"alnCache" });
 	alignerObj.processAlnInfoInputNoCheck(alnCacheDir.string(), seqPars.debug_);
 
-	collapser collapserObj = collapser(seqPars.colOpts_);
 	collapse::SampleCollapseCollection sampColl(genOpts, pars.masterDir,
 			mipFamilyDir,
 			PopNamesInfo(pars.mipName, foundSamples, VecStr{}),
@@ -105,105 +96,24 @@ void runPopClusForMip(const MipFamSamp & mipSamp,
 	if(!pars.sampleMetaFnp.empty()){
 		sampColl.addGroupMetaData(pars.sampleMetaFnp);
 	}
-	std::vector<sampleCluster> allSamples;
-	//
-	collapserObj.opts_.kmerOpts_.checkKmers_ = false;
-	//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-	for (const auto & samp : foundSamples) {
-		if(seqPars.verbose_){
-			std::cout << "Starting: " << samp << std::endl;
-		}
-		SampleDirectoryMaster sampDirMaster(directoryMaster, MipFamSamp("", samp));
-		auto inputFiles = std::vector<collapse::SampleCollapseCollection::RepFile>{collapse::SampleCollapseCollection::RepFile{samp,sampDirMaster.getClusteredHapFnp(pars.mipName).string() }};
-		for(auto & input : inputFiles){
-			input.reNameInput_ = false;
-		}
-		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		sampColl.setUpSample(samp,
-				inputFiles,
-				alignerObj, collapserObj, seqPars.chiOpts_);
-		//sampColl.clusterSample(samp, alignerObj, collapserObj, pars.iteratorMap);
-		//exclude clusters that don't have the necessary replicate number
-		//defaults to the number of input replicates if none supplied
-		if (0 != pars.runsRequired) {
-			sampColl.sampleCollapses_[samp]->excludeBySampNum(pars.runsRequired, false);
-		} else {
-			sampColl.sampleCollapses_[samp]->excludeBySampNum(
-					sampColl.sampleCollapses_[samp]->input_.info_.infos_.size(), false);
-		}
-		if (!expectedSeqs.empty()) {
-			bool oldWeighHomopolymers = alignerObj.weighHomopolymers_;
-			alignerObj.weighHomopolymers_ = false;
-			sampColl.sampleCollapses_[samp]->collapsed_.checkAgainstExpected(
-					expectedSeqs, alignerObj, false);
-			alignerObj.weighHomopolymers_ = oldWeighHomopolymers;
-		}
-		for(auto & clus : sampColl.sampleCollapses_[samp]->collapsed_.clusters_){
-			updateNameWithBarinfo(clus);
-		}
-
-		for(auto & clus : sampColl.sampleCollapses_[samp]->excluded_.clusters_){
-			updateNameWithBarinfo(clus);
-		}
-
-		if (!pars.keepChimeras) {
-			sampColl.sampleCollapses_[samp]->excludeChimeras(false);
-		}
-		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		sampColl.sampleCollapses_[samp]->excludeFraction(pars.fracCutoff, true);
-
-		std::string sortBy = "fraction";
-		addOtherVec(allSamples, sampColl.sampleCollapses_[samp]->createOutput(false, sortBy));
-
-		sampColl.dumpSample(samp);
-		if(seqPars.verbose_){
-			std::cout << "Ending: " << samp << std::endl;
-		}
-		if (bfs::exists(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path()) && !pars.keepIntermediateFiles) {
-			removeIntermediateDir(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path() );
+	auto tabs = popClusterMipFamily(sampleInputs, pars, seqPars, alignerObj, sampColl);
+	std::vector<MipSampleClustersInput>().swap(sampleInputs);
+	if (!pars.keepIntermediateFiles) {
+		for (const auto & samp : foundSamples) {
+			SampleDirectoryMaster sampDirMaster(directoryMaster, MipFamSamp("", samp));
+			if (bfs::exists(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path())) {
+				removeIntermediateDir(sampDirMaster.getClusteredHapFnp(pars.mipName).parent_path());
+			}
 		}
 	}
-	//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-	if(!allSamples.empty()){
-		if(seqPars.verbose_){
-			std::cout << njh::bashCT::boldGreen("Pop Clustering") << std::endl;
-		}
-		sampColl.doPopulationClustering(allSamples,
-						alignerObj, collapserObj,
-						pars.popIteratorMap);
-		if (seqPars.verbose_) {
-			std::cout << "Ref file for " << pars.mipName << ": "
-					<< pars.previousPopFilename << std::endl;
-		}
-		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		if (!pars.previousPopFilename.empty()) {
-			sampColl.addRefMetaToName(getSeqs<readObject>(pars.previousPopFilename.string()), pars.previousPopErrors);
-		}
-		//auto sampTab = sampColl.genSampleCollapseInfo(std::set<std::string>{foundSamples.begin(), foundSamples.end()});
-		//auto popTab = sampColl.genPopulationCollapseInfo();
-
-
-		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		sampColl.dumpPopulation(false);
-
-		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		if(seqPars.verbose_){
-			std::cout << njh::bashCT::boldBlack("Printing info...") << std::endl;
-		}
+	if(nullptr != sampColl.popCollapse_){
 		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
 		auto popTabOpts = TableIOOpts::genTabFileOut(njh::files::make_path(mipFamilyDir, "population", "populationCluster.tab.txt"), true);
 		auto sampTabOpts = TableIOOpts::genTabFileOut(njh::files::make_path(mipFamilyDir, "selectedClustersInfo.tab.txt.gz"), true);
 		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		auto tabs = printMipSampleCollapseInfo(sampColl, true, pars.mipName);
-		//auto tabs = printMipSampleCollapseInfo(sampColl, !expectedSeqs.empty(), pars.mipName);
-		//popTab.outPutContents(popTabOpts);
-		//sampTab.outPutContents(sampTabOpts);
 		tabs.popTab_.outPutContents(popTabOpts);
 		tabs.sampTab_.outPutContents(sampTabOpts);
 		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
-		if(!sampColl.popCollapse_){
-			sampColl.loadInPreviousPop();
-		}
 		//std::cout << __FILE__ << " " << __LINE__ << std::endl;
 		for (const auto & samp : foundSamples) {
 			sampColl.setUpSampleFromPrevious(samp);
