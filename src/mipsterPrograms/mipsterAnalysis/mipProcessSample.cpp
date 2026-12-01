@@ -65,7 +65,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	uint32_t stitchGapExtend = 1;
 	bool clusterSamples = false;
 	std::string clusteringArgs;
-	bool umiBeforeStitch = false;
+	bool stitchEachPair = false;
 	UmiStitchPars umiPars;
 	uint32_t umiHqQual = umiPars.hqQual_;
 	mipIllumArmExtractionPars exPars;
@@ -119,16 +119,18 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(clusterSamples, "--clusterSamples", "Also cluster each mip family of the sample and write <sample>.sampleClusters.fastq.gz (one block per family) instead of the barcode corrected reads, "
 			"so population clustering batches only population cluster; only for runs without contamination correction, which needs every sample's barcodes");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments for the clustering with --clusterSamples, the same as for mipClusteringMultiple");
-	setUp.setOption(umiBeforeStitch, "--umiBeforeStitch", "Group each target's read pairs by barcode (UMI) before stitching and stitch one consensus pair per barcode instead of every pair; "
-			"pairs that differ from their barcode's consensus are stitched on their own, and barcodes without a majority are stitched pair by pair and corrected as before");
-	setUp.setOption(umiPars.maxMismatches_, "--umiMaxMismatches", "With --umiBeforeStitch, the most high quality bases a read (R1 or R2) can differ from its barcode's consensus by and still be part of it");
-	setUp.setOption(umiHqQual, "--umiHqQual", "With --umiBeforeStitch, the quality at which a base that differs from the consensus counts as a mismatch");
+	setUp.setOption(stitchEachPair, "--stitchEachPair", "Stitch every read pair and correct barcodes from the stitched reads (the default before barcode grouping), "
+			"instead of grouping each target's pairs by barcode (UMI) and stitching one consensus pair per barcode; "
+			"by default pairs that differ from their barcode's consensus are stitched on their own, and barcodes without a majority are stitched pair by pair and corrected as with this flag");
+	setUp.setOption(umiPars.maxMismatches_, "--umiMaxMismatches", "Without --stitchEachPair, the most high quality bases a read (R1 or R2) can differ from its barcode's consensus by and still be part of it");
+	setUp.setOption(umiHqQual, "--umiHqQual", "Without --stitchEachPair, the quality at which a base that differs from the consensus counts as a mismatch");
 	setUp.pars_.gap_ = "5,1";
 	setUp.pars_.gapRight_ = "0,0";
 	setUp.pars_.gapLeft_ = "0,0";
 	setUp.processAlignerDefualts();
 	setUp.finishSetUp(std::cout);
 
+	const bool umiBeforeStitch = !stitchEachPair;
 	njh::stopWatch watch;
 	umiPars.hqQual_ = static_cast<uint8_t>(std::min<uint32_t>(umiHqQual, 255));
 	exPars.sampleName = sample;
