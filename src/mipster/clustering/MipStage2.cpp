@@ -199,32 +199,32 @@ VecStr MipContaminationCounts::row() const {
 	return toVecStr(umis_, reads_, sharedUmis_, sharedReads_, removedUmis_, removedReads_);
 }
 
-MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
-		std::map<std::string, std::vector<std::shared_ptr<readObject>>> & readsBySample, uint32_t readCutOff) {
-	//key1 = samp, key2 = mip target, val = barcodes to remove
-	std::unordered_map<std::string, std::unordered_map<std::string, VecStr>> barcodesToRemove;
-	//sample -> target -> barcode counts, read from the reads' meta the way the barcode tables are written
-	std::unordered_map<std::string, std::unordered_map<std::string, strCounter>> barCountsByTarget;
-	for (auto & samp : readsBySample) {
-		for (auto & read : samp.second) {
-			MetaDataInName meta(read->seqBase_.name_);
-			if (!meta.containsMeta("bar") || !meta.containsMeta("mipTar")) {
-				std::stringstream ss;
-				ss << "Error in " << __PRETTY_FUNCTION__
-						<< ", error in parsing read for meta data: bar and mipTar" << std::endl;
-				ss << "Current meta data is: "
-						<< njh::conToStr(getVectorOfMapKeys(meta.meta_), ",") << std::endl;
-				throw std::runtime_error { ss.str() };
-			}
-			barCountsByTarget[meta.getMeta("mipTar")][samp.first].increaseCountByString(meta.getMeta("bar"), meta.getMeta<uint32_t>("readCnt"));
+void countMipBarcodes(const std::string & sample, const std::string & fastq, const SeqIOOptions & opts, MipBarcodeCounts & counts) {
+	SeqInput reader(opts);
+	std::stringstream in(fastq);
+	seqInfo seq;
+	while (reader.readNextFastqStream(in, SangerQualOffset, seq, opts.processed_)) {
+		MetaDataInName meta(seq.name_);
+		if (!meta.containsMeta("bar") || !meta.containsMeta("mipTar")) {
+			std::stringstream ss;
+			ss << "Error in " << __PRETTY_FUNCTION__
+					<< ", error in parsing read for meta data: bar and mipTar" << std::endl;
+			ss << "Current meta data is: "
+					<< njh::conToStr(getVectorOfMapKeys(meta.meta_), ",") << std::endl;
+			throw std::runtime_error { ss.str() };
 		}
+		counts[meta.getMeta("mipTar")][sample].increaseCountByString(meta.getMeta("bar"), meta.getMeta<uint32_t>("readCnt"));
 	}
+}
+
+MipContaminationCorrection findContaminationBarcodes(const VecStr & mipTargets, const MipBarcodeCounts & counts, uint32_t readCutOff) {
+	MipContaminationCorrection ret;
 	for (const auto & mipName : mipTargets) {
-		auto tarSearch = barCountsByTarget.find(mipName);
-		if (barCountsByTarget.end() == tarSearch) {
+		auto tarSearch = counts.find(mipName);
+		if (counts.end() == tarSearch) {
 			continue;
 		}
-		auto & barCounts = tarSearch->second;
+		const auto & barCounts = tarSearch->second;
 		std::unordered_map<std::string, VecStr> sharedBars;
 		for (const auto & sampCount : barCounts) {
 			for (const auto & bars : sampCount.second.counts_) {
@@ -236,10 +236,11 @@ MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
 				uint32_t bestCount = 0;
 				VecStr bestSamp;
 				for (const auto & samp : shared.second) {
-					if (barCounts[samp].counts_[shared.first] > bestCount) {
-						bestCount = barCounts[samp].counts_[shared.first];
+					const auto sampBarCount = barCounts.at(samp).counts_.at(shared.first);
+					if (sampBarCount > bestCount) {
+						bestCount = sampBarCount;
 						bestSamp = {samp};
-					} else if (barCounts[samp].counts_[shared.first] == bestCount) {
+					} else if (sampBarCount == bestCount) {
 						bestSamp.emplace_back(samp);
 					}
 				}
@@ -250,15 +251,14 @@ MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
 					removeElement(samplesToRemove, bestSamp.front());
 				}
 				for (const auto & samp : samplesToRemove) {
-					if (barCounts[samp].counts_[shared.first] <= readCutOff) {
-						barcodesToRemove[samp][mipName].emplace_back(shared.first);
+					if (barCounts.at(samp).counts_.at(shared.first) <= readCutOff) {
+						ret.removed_[samp][mipName].emplace(shared.first);
 					}
 				}
 			}
 		}
 	}
-	MipContaminationTally ret;
-	for (const auto & tar : barCountsByTarget) {
+	for (const auto & tar : counts) {
 		std::unordered_map<std::string, uint32_t> samplesPerBarcode;
 		for (const auto & sampCount : tar.second) {
 			for (const auto & bars : sampCount.second.counts_) {
@@ -266,41 +266,43 @@ MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
 			}
 		}
 		for (const auto & sampCount : tar.second) {
-			auto & counts = ret[sampCount.first][tar.first];
-			std::set<std::string> removed;
-			if (auto sampRemove = barcodesToRemove.find(sampCount.first); barcodesToRemove.end() != sampRemove) {
+			auto & tally = ret.tally_[sampCount.first][tar.first];
+			const std::unordered_set<std::string> * removed = nullptr;
+			if (auto sampRemove = ret.removed_.find(sampCount.first); ret.removed_.end() != sampRemove) {
 				if (auto tarRemove = sampRemove->second.find(tar.first); sampRemove->second.end() != tarRemove) {
-					removed.insert(tarRemove->second.begin(), tarRemove->second.end());
+					removed = &tarRemove->second;
 				}
 			}
 			for (const auto & bars : sampCount.second.counts_) {
 				const auto barReads = static_cast<uint32_t>(bars.second);
-				++counts.umis_;
-				counts.reads_ += barReads;
+				++tally.umis_;
+				tally.reads_ += barReads;
 				if (samplesPerBarcode[bars.first] > 1) {
-					++counts.sharedUmis_;
-					counts.sharedReads_ += barReads;
+					++tally.sharedUmis_;
+					tally.sharedReads_ += barReads;
 				}
-				if (njh::in(bars.first, removed)) {
-					++counts.removedUmis_;
-					counts.removedReads_ += barReads;
+				if (nullptr != removed && removed->count(bars.first) > 0) {
+					++tally.removedUmis_;
+					tally.removedReads_ += barReads;
 				}
 			}
-		}
-	}
-	for (const auto & samps : barcodesToRemove) {
-		for (auto & read : readsBySample.at(samps.first)) {
-			read->processNameForMeta();
-			bool remove = false;
-			auto search = samps.second.find(read->getMeta("mipTar"));
-			if (search != samps.second.end()) {
-				remove = njh::in(read->getMeta("bar"), search->second);
-			}
-			read->addMeta("remove", remove, true);
-			read->resetMetaInName();
 		}
 	}
 	return ret;
+}
+
+void markContaminationReads(std::vector<std::shared_ptr<readObject>> & reads,
+		const std::unordered_map<std::string, std::unordered_set<std::string>> & removed) {
+	for (auto & read : reads) {
+		read->processNameForMeta();
+		bool remove = false;
+		auto search = removed.find(read->getMeta("mipTar"));
+		if (search != removed.end()) {
+			remove = search->second.count(read->getMeta("bar")) > 0;
+		}
+		read->addMeta("remove", remove, true);
+		read->resetMetaInName();
+	}
 }
 
 std::string MipSampleClusters::fastqText() const {

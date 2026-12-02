@@ -247,13 +247,13 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 			clusSetUp.pars_.colOpts_.iTOpts_.weighHomopolyer_);
 	const collapser clusCollapser(clusSetUp.pars_.colOpts_);
 
-	// a family's work, open from when its reads are loaded until it's population clustered
+	// a family's work, open from when its barcodes are counted until it's population clustered
 	struct FamilyWork {
 		std::string fam_;
 		FamilyResult * result_{nullptr};
 		njh::stopWatch watch_;
 		VecStr samples_; /**< samples with data for the family, in the order of the names file*/
-		std::vector<std::vector<std::shared_ptr<readObject>>> reads_; /**< barcode corrected reads to cluster, by sample*/
+		std::unordered_map<std::string, std::unordered_map<std::string, std::unordered_set<std::string>>> contamRemoved_; /**< sample -> target -> barcodes contamination correction removes*/
 		std::vector<std::vector<seqInfo>> clusters_; /**< each sample's clusters*/
 		std::vector<uint8_t> hasClusters_; /**< not vector<bool>, threads set different samples at once*/
 		uint32_t remaining_{0}; /**< samples still to cluster*/
@@ -261,10 +261,11 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		uint64_t clusteringAlignments_{0};
 		std::string error_;
 	};
+	// counts the barcodes of every sample with reads for the family for contamination correction (only their names are kept,
+	// each sample's reads are read again when it's clustered), and reads the clusters of samples mipProcessSample clustered
 	auto prepareFamily = [&](FamilyWork & work) {
 		const auto & fam = work.fam_;
-		// barcode corrected reads of every sample with reads for the family, or its clusters if mipProcessSample clustered it
-		std::map<std::string, std::vector<std::shared_ptr<readObject>>> readsBySample;
+		MipBarcodeCounts barCounts;
 		uint32_t clusteredBefore = 0;
 		for (const auto & samp : names.samples_) {
 			const auto & index = sampleBlocks.at(samp);
@@ -272,7 +273,6 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 				continue;
 			}
 			work.samples_.emplace_back(samp);
-			work.reads_.emplace_back();
 			work.clusters_.emplace_back();
 			work.hasClusters_.emplace_back(0);
 			if (njh::in(samp, clusteredSamples)) {
@@ -280,14 +280,19 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 				work.hasClusters_.back() = 1;
 				++clusteredBefore;
 			} else {
-				readsBySample.emplace(samp, readObjectsFromFastqText(index->readBlock(fam), barCorReadOpts));
+				if (!noContamCorrection) {
+					countMipBarcodes(samp, index->readBlock(fam), barCorReadOpts, barCounts);
+				}
+				++work.remaining_;
 			}
 		}
 		work.result_->log_["samples"] = njh::json::toJson(work.samples_.size());
 		work.result_->log_["samplesClusteredBefore"] = njh::json::toJson(clusteredBefore);
 		if (!noContamCorrection) {
 			njh::stopWatch stepWatch;
-			work.result_->contamination_ = markContaminationBarcodes(mips.getMipsForFamily(fam), readsBySample, contamPars.createForMip(fam).readCutOff);
+			auto contam = findContaminationBarcodes(mips.getMipsForFamily(fam), barCounts, contamPars.createForMip(fam).readCutOff);
+			work.result_->contamination_ = std::move(contam.tally_);
+			work.contamRemoved_ = std::move(contam.removed_);
 			uint32_t removedUmis = 0;
 			uint32_t removedReads = 0;
 			for (const auto & samp : work.result_->contamination_) {
@@ -300,24 +305,22 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 			work.result_->log_["contaminationRemovedReads"] = removedReads;
 			work.result_->log_["contaminationSecs"] = stepWatch.totalTime();
 		}
-		for (const auto pos : iter::range(work.samples_.size())) {
-			if (auto reads = readsBySample.find(work.samples_[pos]); readsBySample.end() != reads) {
-				work.reads_[pos] = std::move(reads->second);
-				++work.remaining_;
-			}
-		}
 	};
-	//returns the clustering time
+	//reads a sample's barcode corrected reads, marks the ones contamination correction removes and clusters them; returns the clustering time
 	auto clusterSample = [&](FamilyWork & work, uint32_t pos, aligner & clusAligner) {
 		njh::stopWatch stepWatch;
+		const auto & samp = work.samples_[pos];
+		auto reads = readObjectsFromFastqText(sampleBlocks.at(samp)->readBlock(work.fam_), barCorReadOpts);
+		if (auto removed = work.contamRemoved_.find(samp); work.contamRemoved_.end() != removed) {
+			markContaminationReads(reads, removed->second);
+		}
 		MipSampleClusters clustered;
-		if (clusterMipSampleReads(work.reads_[pos], MipFamSamp(work.fam_, work.samples_[pos]), clusPars, clusSetUp.pars_,
+		if (clusterMipSampleReads(reads, MipFamSamp(work.fam_, samp), clusPars, clusSetUp.pars_,
 				clusAligner, clusCollapser, "", clustered)) {
 			//read back the way population clustering reads <mipFam>_clustered.fastq.gz
 			work.clusters_[pos] = seqsFromFastqText(clustered.fastqText(), clusteredReadOpts);
 			work.hasClusters_[pos] = 1;
 		}
-		std::vector<std::shared_ptr<readObject>>().swap(work.reads_[pos]);
 		return std::make_pair(stepWatch.totalTime(), clustered.alignmentsDone_);
 	};
 	auto finishFamily = [&](FamilyWork & work) {
@@ -380,7 +383,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		result.log_["totalSecs"] = work.watch_.totalTime();
 	};
 	{
-		// samples are clustered in parallel across the open families (at most one per thread, each holds its reads in memory),
+		// samples are clustered in parallel across the open families (at most one per thread, only the samples being clustered have their reads in memory),
 		// and a family is population clustered by whichever thread clusters its last sample
 		const uint32_t nThreads = std::max<uint32_t>(1, numThreads);
 		std::mutex schedMut;
