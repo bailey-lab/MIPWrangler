@@ -1,9 +1,15 @@
 # Arms tables per panel
 
-Each `<panel>/mipArms.txt` is an arms table for `mipSetup --mipArmsFilename`. It has no
-`pairOverlapStatusesAllowed` column, because how a mip's read pairs overlap depends on the read length. Each project
+Each `<panel>/mipArms.txt` is an arms table for `mipSetup --mipArmsFilename`. The tables leave
+`pairOverlapStatusesAllowed` out (or NA), because how a mip's read pairs overlap depends on the read length. Each project
 gets its statuses from the genomes at its own read length: `ExtractTargetsFromGenomes --measureReadLengthFrom <fastqs>`
-writes an arms table that includes them.
+writes an arms table that includes them, or `mipSetup --genomeDir` sets them. Both fill only empty or NA cells, unless
+given `--overwriteOverlapStatuses`.
+
+The one status set by hand is PvG's RBP2c mip3, `R1EndsInR2,R1BeginsInR2,PerfectOverlap`. PvP01 has two copies of a
+~72 bp tandem repeat in its target (161 bp), and a common allele has one copy (89 bp). With its arms and barcodes that
+allele is about as long as 2x150 reads, so its pairs read through or overlap perfectly, which the genomes don't predict.
+In PRJNA1117913 (2x150) the genome statuses alone keep 224 of its 3,895 UMIs; with these, all of them.
 
 | panel | mipsets | mips |
 |---|---|---|

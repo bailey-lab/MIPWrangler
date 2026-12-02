@@ -48,6 +48,8 @@ int mipsterUtilsRunner::ExtractTargetsFromGenomes(
 	setUp.setOption(pars.minOverlap_, "--minOverlap", "The least overlap stitching needs");
 	setUp.setOption(pars.window_, "--overlapWindow", "Fragments within this many bases of the read length can stitch either way (indels not in the genomes)");
 	setUp.setOption(pars.keepExtractions_, "--keepExtractions", "Keep the per mip extraction directories");
+	bool overwriteOverlapStatuses = false;
+	setUp.setOption(overwriteOverlapStatuses, "--overwriteOverlapStatuses", "Replace overlap statuses already in the arms table, otherwise only empty or NA cells are filled");
 	bool useBowtie2 = false;
 	setUp.setOption(useBowtie2, "--useBowtie2", "Find the arms with bowtie2 instead of blastn (blastn, the default, needs <genome>_blastdb databases next to the genomes and is much faster)");
 	if (useBowtie2) {
@@ -77,9 +79,10 @@ int mipsterUtilsRunner::ExtractTargetsFromGenomes(
 	auto expected = determineExpectedTargets(mips, pars);
 	const auto armsOut = njh::files::make_path(pars.outDir_, "mipArms.tsv");
 	MipCollection::writeCombinedArmsTable(mipArmsFnp, OutOptions(armsOut));
-	auto setCount = setOverlapStatusesInArmsTable(armsOut, expected, true);
+	auto setCount = setOverlapStatusesInArmsTable(armsOut, expected, overwriteOverlapStatuses);
 	std::cout << "read length " << rawReadLength << " (" << pars.readLength_ << " after trimming), "
-			<< "set overlap statuses for " << setCount << " of " << mips.getMipTars().size() << " mips" << std::endl;
+			<< "set overlap statuses for " << setCount << " of " << mips.getMipTars().size() << " mips"
+			<< (overwriteOverlapStatuses ? "" : " (cells already in the arms table kept)") << std::endl;
 	return 0;
 }
 
