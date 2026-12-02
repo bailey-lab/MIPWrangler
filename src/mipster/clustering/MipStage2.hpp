@@ -32,6 +32,7 @@
 #include "mipster/info/info.hpp"
 #include "mipster/info/MipsSamplesNames.hpp"
 #include <njhseq/programUtils/seqSetUp.hpp>
+#include <unordered_set>
 
 namespace njhseq {
 
@@ -65,19 +66,45 @@ struct MipContaminationCounts {
  */
 using MipContaminationTally = std::map<std::string, std::map<std::string, MipContaminationCounts>>;
 
-/**@brief Mark the barcode corrected reads of barcodes shared with other samples, what mipCorrectForContamWithSameBarcodes does for one family
+/**@brief target -> sample -> barcode -> reads, from the bar, mipTar and readCnt meta of barcode corrected reads' names
+ */
+using MipBarcodeCounts = std::unordered_map<std::string, std::unordered_map<std::string, strCounter>>;
+
+/**@brief Add a sample's barcodes to counts, from the names of its barcode corrected reads in fastq text (no reads are kept)
+ *
+ * @param sample the sample
+ * @param fastq its barcode corrected reads of one family, as fastq text
+ * @param opts how the text is read, as for readObjectsFromFastqText
+ * @param counts the counts to add to
+ */
+void countMipBarcodes(const std::string & sample, const std::string & fastq, const SeqIOOptions & opts, MipBarcodeCounts & counts);
+
+/**@brief What contamination correction does to one family
+ */
+struct MipContaminationCorrection {
+	MipContaminationTally tally_; /**< the barcodes and reads, shared and removed, of every sample and target*/
+	std::unordered_map<std::string, std::unordered_map<std::string, std::unordered_set<std::string>>> removed_; /**< sample -> target -> barcodes to remove, only samples with any*/
+};
+
+/**@brief Find the barcodes shared with other samples to remove, what mipCorrectForContamWithSameBarcodes does for one family
  *
  * For each target, a barcode found in more than one sample is kept only in the sample with the most reads for it (or in none if
- * there's a tie), and only removed where it has readCutOff reads or fewer. Every read of a sample with barcodes to remove gets
- * remove=true/false meta, which clustering uses to skip it.
+ * there's a tie), and only removed where it has readCutOff reads or fewer.
  *
  * @param mipTargets the targets of the family
- * @param readsBySample each sample's barcode corrected reads of the family
+ * @param counts every sample's barcode counts of the family, from countMipBarcodes
  * @param readCutOff remove a shared barcode only from samples where it has this many reads or fewer
- * @return the barcodes and reads, shared and removed, of every sample and target
+ * @return the counts and the barcodes to remove
  */
-MipContaminationTally markContaminationBarcodes(const VecStr & mipTargets,
-		std::map<std::string, std::vector<std::shared_ptr<readObject>>> & readsBySample, uint32_t readCutOff);
+MipContaminationCorrection findContaminationBarcodes(const VecStr & mipTargets, const MipBarcodeCounts & counts, uint32_t readCutOff);
+
+/**@brief Give every read of a sample with barcodes to remove remove=true/false meta, which clustering uses to skip it
+ *
+ * @param reads the sample's barcode corrected reads of the family
+ * @param removed the sample's barcodes to remove, target -> barcodes (MipContaminationCorrection::removed_)
+ */
+void markContaminationReads(std::vector<std::shared_ptr<readObject>> & reads,
+		const std::unordered_map<std::string, std::unordered_set<std::string>> & removed);
 
 /**@brief The clusters of one sample for one mip family
  */
