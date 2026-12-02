@@ -32,13 +32,29 @@
 #include "mipsterAnalysisSetUp.hpp"
 #include "MipStepArgs.hpp"
 #include <njhcpp/IO/BlockGzip.hpp>
+#include <array>
+#if defined(__linux__)
+#include <malloc.h>
+#endif
 
 namespace njhseq {
 
 namespace {
 
+/**@brief give memory freed by any thread back to the system (glibc keeps it in the arena of the thread that allocated it,
+ * so the next family, read in by another thread, would otherwise add to it)
+ */
+void returnFreedMemory() {
+#if defined(__GLIBC__)
+	malloc_trim(0);
+#endif
+}
+
 const std::string barCorSuffix = ".barcodeCorrected.fastq.gz";
 const std::string sampleClustersSuffix = ".sampleClusters.fastq.gz";
+//memory a family's reads take per byte of their fastq text: Pv MAF5-484 mip3, 2.44e9 bytes of text (8.6 M reads), peaked at 15.7e9 bytes worked on alone
+constexpr double heldBytesPerTextByte = 6.5;
+constexpr double gb = 1024.0 * 1024.0 * 1024.0;
 
 /**@brief the sample names of the <sample>.barcodeCorrected.fastq.gz and <sample>.sampleClusters.fastq.gz files in a directory
  */
@@ -53,6 +69,40 @@ VecStr samplesInPerSampleDir(const bfs::path & perSampleDir) {
 	return VecStr(ret.begin(), ret.end());
 }
 
+/**@brief add the uncompressed size of each wanted block of a block gzip file to textBytes
+ *
+ * a block is one gzip member, whose last 4 bytes are its uncompressed size (mod 2^32); the index lines are key, offset, size
+ */
+void addBlockTextBytes(const bfs::path & gzFnp, const std::set<std::string> & wanted, std::map<std::string, uint64_t> & textBytes) {
+	const auto idxFnp = njh::BlockGzipOutputStream::indexPath(gzFnp);
+	std::ifstream idx(idxFnp.string());
+	std::ifstream gz(gzFnp.string(), std::ios::binary);
+	if (!idx || !gz) {
+		throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error in opening ", gzFnp, " or ", idxFnp) };
+	}
+	std::string line;
+	std::getline(idx, line); //header
+	while (std::getline(idx, line)) {
+		const auto toks = njh::tokenizeString(line, "\t");
+		if (3 != toks.size() || !njh::in(toks[0], wanted)) {
+			continue;
+		}
+		const auto offset = std::stoull(toks[1]);
+		const auto size = std::stoull(toks[2]);
+		if (size < 4) {
+			continue;
+		}
+		std::array<unsigned char, 4> isize { };
+		gz.seekg(static_cast<std::streamoff>(offset + size - 4));
+		gz.read(reinterpret_cast<char*>(isize.data()), 4);
+		if (4 != gz.gcount()) {
+			throw std::runtime_error { njh::pasteAsStr(__PRETTY_FUNCTION__, ", error, couldn't read the size of block ", toks[0], " in ", gzFnp) };
+		}
+		textBytes[toks[0]] += static_cast<uint64_t>(isize[0]) | static_cast<uint64_t>(isize[1]) << 8
+				| static_cast<uint64_t>(isize[2]) << 16 | static_cast<uint64_t>(isize[3]) << 24;
+	}
+}
+
 }  // namespace
 
 int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::CmdArgs & inputCommands) {
@@ -65,6 +115,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	bfs::path workDir = "";
 	bfs::path samplesMeta = "";
 	uint32_t numThreads = 1;
+	double maxOpenMemoryGb = 0;
 	bool noContamCorrection = false;
 	bool keepWorkDir = false;
 	bool overWrite = false;
@@ -85,6 +136,8 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	setUp.setOption(workDir, "--workDir", "Temporary directory for population clustering (a few files per family, removed once the family is done), default <outDir>/<batchName>_work");
 	setUp.setOption(samplesMeta, "--samplesMeta", "A file with meta data for samples");
 	setUp.setOption(numThreads, "--numThreads", "Number of threads to use");
+	setUp.setOption(maxOpenMemoryGb, "--maxOpenMemoryGb", "Approximate memory (GB) for the reads of the families worked on at once, estimated from the size of their reads; "
+			"a family starts only when it fits beside the ones already started, or when none are. 0 for no limit");
 	setUp.setOption(noContamCorrection, "--noContamCorrection", "Don't remove barcodes that are shared with other samples");
 	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments for mipCorrectForContamWithSameBarcodesMultiple");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments for mipClusteringMultiple");
@@ -172,6 +225,8 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 	std::set<std::string> clusteredSamples;
 	std::set<std::string> familiesWithData;
 	VecStr samplesWithData;
+	//each family's uncompressed read text over all samples, to estimate the memory its reads take
+	std::map<std::string, uint64_t> familyTextBytes;
 	for (const auto & samp : samples) {
 		auto fnp = njh::files::make_path(perSampleDir, samp + barCorSuffix);
 		const auto clustersFnp = njh::files::make_path(perSampleDir, samp + sampleClustersSuffix);
@@ -197,6 +252,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		if (hasData) {
 			samplesWithData.emplace_back(samp);
 			sampleBlocks[samp] = index;
+			addBlockTextBytes(fnp, familiesSet, familyTextBytes);
 		}
 	}
 	Json::Value log;
@@ -257,6 +313,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		std::vector<std::vector<seqInfo>> clusters_; /**< each sample's clusters*/
 		std::vector<uint8_t> hasClusters_; /**< not vector<bool>, threads set different samples at once*/
 		uint32_t remaining_{0}; /**< samples still to cluster*/
+		uint64_t bytes_{0}; /**< estimated memory of its reads, counted against --maxOpenMemoryGb while they're held*/
 		double clusteringSecs_{0};
 		uint64_t clusteringAlignments_{0};
 		std::string error_;
@@ -386,8 +443,31 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		std::mutex schedMut;
 		std::condition_variable schedCv;
 		std::deque<std::pair<std::shared_ptr<FamilyWork>, uint32_t>> sampleQueue;
-		size_t nextFam = 0;
 		uint32_t openFams = 0;
+		// with --maxOpenMemoryGb, the next family to start is the first not started that fits beside the open ones
+		// (in order, as without a limit, when they all fit); one that doesn't fit alone starts when nothing else is open
+		const uint64_t maxOpenBytes = static_cast<uint64_t>(std::max(0.0, maxOpenMemoryGb) * gb);
+		std::vector<uint64_t> famBytes;
+		for (const auto & fam : names.mips_) {
+			famBytes.emplace_back(static_cast<uint64_t>(heldBytesPerTextByte * static_cast<double>(familyTextBytes[fam])));
+			results.at(fam).log_["estimatedGb"] = famBytes.back() / gb;
+		}
+		std::vector<uint8_t> started(names.mips_.size(), 0);
+		size_t startedCount = 0;
+		uint64_t openBytes = 0;
+		uint64_t openBytesPeak = 0;
+		VecStr overLimit;
+		auto nextToStart = [&]() -> size_t {
+			if (openFams >= nThreads) {
+				return names.mips_.size();
+			}
+			for (const auto pos : iter::range(names.mips_.size())) {
+				if (!started[pos] && (0 == maxOpenBytes || 0 == openFams || openBytes + famBytes[pos] <= maxOpenBytes)) {
+					return pos;
+				}
+			}
+			return names.mips_.size();
+		};
 		auto runFinish = [&](FamilyWork & work) {
 			try {
 				finishFamily(work);
@@ -418,6 +498,14 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 						work.error_ = error;
 					}
 					if (0 == --work.remaining_) {
+						//its reads are gone, only its (much smaller) clusters are left for population clustering
+						lock.unlock();
+						if (0 != maxOpenBytes) {
+							returnFreedMemory();
+						}
+						lock.lock();
+						openBytes -= work.bytes_;
+						schedCv.notify_all();
 						lock.unlock();
 						runFinish(work);
 						lock.lock();
@@ -426,12 +514,19 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 					}
 					continue;
 				}
-				if (nextFam < names.mips_.size() && openFams < nThreads) {
+				if (const auto next = nextToStart(); next < names.mips_.size()) {
 					auto work = std::make_shared<FamilyWork>();
-					work->fam_ = names.mips_[nextFam];
+					work->fam_ = names.mips_[next];
 					work->result_ = &results.at(work->fam_);
-					++nextFam;
+					work->bytes_ = famBytes[next];
+					started[next] = 1;
+					++startedCount;
+					if (0 != maxOpenBytes && work->bytes_ > maxOpenBytes) {
+						overLimit.emplace_back(work->fam_);
+					}
 					++openFams;
+					openBytes += work->bytes_;
+					openBytesPeak = std::max(openBytesPeak, openBytes);
 					lock.unlock();
 					try {
 						prepareFamily(*work);
@@ -440,6 +535,9 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 						work->remaining_ = 0;
 					}
 					if (0 == work->remaining_) {
+						lock.lock();
+						openBytes -= work->bytes_;
+						lock.unlock();
 						runFinish(*work);
 						lock.lock();
 						--openFams;
@@ -454,7 +552,7 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 					schedCv.notify_all();
 					continue;
 				}
-				if (nextFam >= names.mips_.size() && 0 == openFams) {
+				if (startedCount >= names.mips_.size() && 0 == openFams) {
 					schedCv.notify_all();
 					break;
 				}
@@ -467,6 +565,15 @@ int mipsterAnalysisRunner::mipPopulationClusteringBatch(const njh::progutils::Cm
 		}
 		for (auto & t : threads) {
 			t.join();
+		}
+		log["maxOpenMemoryGb"] = maxOpenMemoryGb;
+		log["openMemoryPeakGb"] = openBytesPeak / gb;
+		log["familiesOverMemoryLimit"] = njh::json::toJson(overLimit);
+		if (!overLimit.empty()) {
+			std::cerr << "Warning, " << overLimit.size() << " famil" << (1 == overLimit.size() ? "y's" : "ies'") << " reads are estimated to need more than --maxOpenMemoryGb "
+					<< maxOpenMemoryGb << ", each was worked on alone: "
+					<< njh::conToStr(VecStr(overLimit.begin(), overLimit.begin() + std::min<size_t>(overLimit.size(), 5)), ", ")
+					<< (overLimit.size() > 5 ? ", ... (all in familiesOverMemoryLimit of the log)" : "") << std::endl;
 		}
 	}
 	VecStr failedFams;
