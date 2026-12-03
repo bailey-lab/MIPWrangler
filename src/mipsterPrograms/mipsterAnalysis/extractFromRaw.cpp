@@ -79,9 +79,14 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 
 	std::unordered_map<std::string, VecStr> readPairs;
 	std::unordered_map<std::string, VecStr> readPairsUnrecognized;
+	const std::set<std::string> expectedSamples(mipMaster.names_->samples_.begin(), mipMaster.names_->samples_.end());
 	for(const auto & f : files){
 		auto filename = f.first.filename().string();
-		std::string sampName = filename.substr(0, filename.find("_"));
+		//named as SeekDeep names samples, e.g. Samp1 for Samp1_S2_L001_R1_001.fastq.gz or SRR123 for SRR123_1.fastq.gz
+		std::string sampName = pairedFastqSampleName(filename, expectedSamples);
+		if(sampName.empty()){
+			sampName = filename;
+		}
 		if(njh::in(sampName, mipMaster.names_->samples_)){
 			readPairs[sampName].emplace_back(filename);
 		}else{
@@ -143,7 +148,7 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 						const auto readNum = pairedFastqReadNumber(fqName.filename().string(), pairName);
 						if(0 == readNum){
 							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match *_R1_*.fastq.gz/*_R2_*.fastq.gz or *_1.fastq.gz/*_2.fastq.gz" << "\n";
+							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", doesn't end in _R1/_R2 or _1/_2 (optionally then _001) .fastq.gz" << "\n";
 							throw std::runtime_error{ss.str()};
 						}
 						auto & fnp = 1 == readNum ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;

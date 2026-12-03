@@ -77,7 +77,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.processVerbose();
 	setUp.processDebug();
 	setUp.setOption(sample, "--sample", "Sample name", true);
-	setUp.setOption(inputFiles, "--fastqs", "Comma separated paired fastq.gz files for the sample (names need _R1_/_R2_ or end in _1/_2.fastq.gz), or use --sampleInputFiles");
+	setUp.setOption(inputFiles, "--fastqs", "Comma separated paired fastq.gz files for the sample (names ending in _R1/_R2 or _1/_2, optionally then _001, .fastq.gz), or use --sampleInputFiles");
 	setUp.setOption(sampleInputFiles, "--sampleInputFiles", "A table with columns sample and files (comma separated), e.g. resources/sampleInputFiles.tab.txt from mipSetup");
 	setUp.setOption(exPars.mipArmsFileName, "--mipArmsFilename", "Name of the mip arms file, several can be given separated by commas (combined panels)", true);
 	setUp.setOption(outDir, "--outDir", "Directory to write the sample's files to (created if needed)");
