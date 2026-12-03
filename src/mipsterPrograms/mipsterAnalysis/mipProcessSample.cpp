@@ -109,6 +109,7 @@ int mipsterAnalysisRunner::mipProcessSample(const njh::progutils::CmdArgs & inpu
 	setUp.setOption(exPars.armDimerMaxOverlap, "--armDimerMaxOverlap", "The most bases a ligation arm can start before the end of the extension arm (the arms overlap) for a pair to count as an arm dimer");
 	setUp.setOption(exPars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");
 	setUp.setOption(exPars.processPairPars_.r2Trim_, "--r2Trim", "Number of Bases to trim off at the end of the r2 read");
+	setUp.setOption(exPars.processPairPars_.errorAllowed_, "--overLapErrorAllowed", "The fraction of high quality mismatches allowed in the R1/R2 overlap when stitching, rounded down, so an overlap under 1/this bases can have none (as SeekDeep's --overLapErrorAllowed)");
 	//barcode correction options, the same as mipBarcodeCorrectionMultiple
 	setUp.setOption(barPars.barcodeIdentity, "--barcodeIdentity", "The amount of identity between reads to allow for same barcode clustering");
 	setUp.setOption(barPars.qualRep, "--qualCalculation", "How to calculate the per base quality scores of the barcode consensus");

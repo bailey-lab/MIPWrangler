@@ -429,6 +429,15 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	setUp.setOption(contamCorrectionArgs, "--contamCorrectionArgs", "Extra arguments to add to the contamination correction step script (mipCorrectForContamWithSameBarcodesMultiple)");
 	setUp.setOption(clusteringArgs, "--clusteringArgs", "Extra arguments to add to the clustering step script (mipClusteringMultiple)");
 	setUp.setOption(popClusteringArgs, "--popClusteringArgs", "Extra arguments to add to the population clustering step script (mipPopulationClusteringMultiple)");
+	//written into the scripts only when given, so the steps' own defaults apply otherwise
+	double overLapErrorAllowed = pars.processPairPars_.errorAllowed_;
+	bool setOverLapErrorAllowed = setUp.setOption(overLapErrorAllowed, "--overLapErrorAllowed", "The fraction of high quality mismatches allowed in the R1/R2 overlap when stitching, rounded down, so an overlap under 1/this bases can have none; passed to mipProcessSample (slim) or extraction (legacy)");
+	uint32_t minimumBarcodeCutOff = mipPopulationClusteringPars{}.clusteringCutOffs.clusterSizeCutOff;
+	bool setMinimumBarcodeCutOff = setUp.setOption(minimumBarcodeCutOff, "--minimumBarcodeCutOff", "The minimum number of barcodes (UMIs) a sample's haplotype needs to be kept; passed to population clustering (mipPopulationClusteringBatch or mipPopulationClusteringMultiple)");
+	if (setOverLapErrorAllowed && (overLapErrorAllowed < 0 || overLapErrorAllowed >= 1)) {
+		setUp.failed_ = true;
+		setUp.addWarning(njh::pasteAsStr("--overLapErrorAllowed should be at least 0 and below 1, not ", overLapErrorAllowed));
+	}
 	ExpectedTargetsPars expectedPars;
 	bool overwriteOverlapStatuses = false;
 	uint32_t readLength = 0;
@@ -672,6 +681,13 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 																				 "resources", "samplesMeta.tab.txt"));
 	}
 	// set up scripts
+	std::string stitchArgs;
+	if (setOverLapErrorAllowed) {
+		stitchArgs = njh::pasteAsStr("--overLapErrorAllowed ", overLapErrorAllowed);
+	}
+	if (setMinimumBarcodeCutOff) {
+		popClusteringArgs = njh::pasteAsStr("--minimumBarcodeCutOff ", minimumBarcodeCutOff, popClusteringArgs.empty() ? "" : " ", popClusteringArgs);
+	}
 	if ("slim" == pipeline) {
 		MipSlimAnalysisScriptsPars scriptPars;
 		scriptPars.program = setUp.commands_.masterProgramRaw_;
@@ -693,7 +709,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 			scriptPars.expectedTargets = njh::files::make_path(expectedPars.outDir_, "expectedTargets.tsv");
 		}
 		VecStr extraArgs;
-		for (const auto & args : {splitArgs, processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
+		for (const auto & args : {splitArgs, stitchArgs, processSampleArgs, extractionArgs, barcodeCorrectionArgs}) {
 			if (!args.empty()) {
 				extraArgs.emplace_back(args);
 			}
@@ -720,7 +736,13 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		scriptPars.wiggleRoom = pars.wiggleRoom;
 		scriptPars.minCaptureLength = pars.minCaptureLength;
 		scriptPars.refDir = pars.refDir;
-		scriptPars.extractionArgs = njh::conToStr(VecStr{splitArgs, extractionArgs}, " ");
+		VecStr legacyExtractionArgs;
+		for (const auto & args : {splitArgs, stitchArgs, extractionArgs}) {
+			if (!args.empty()) {
+				legacyExtractionArgs.emplace_back(args);
+			}
+		}
+		scriptPars.extractionArgs = njh::conToStr(legacyExtractionArgs, " ");
 		scriptPars.barcodeCorrectionArgs = barcodeCorrectionArgs;
 		scriptPars.contamCorrectionArgs = contamCorrectionArgs;
 		scriptPars.clusteringArgs = clusteringArgs;
@@ -783,6 +805,7 @@ int mipsterAnalysisRunner::mipExtractByArm(const njh::progutils::CmdArgs & input
 
 	setUp.setOption(pars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");
 	setUp.setOption(pars.processPairPars_.r2Trim_, "--r2Trim", "Number of Bases to trim off at the end of the r2 read");
+	setUp.setOption(pars.processPairPars_.errorAllowed_, "--overLapErrorAllowed", "The fraction of high quality mismatches allowed in the R1/R2 overlap when stitching, rounded down, so an overlap under 1/this bases can have none (as SeekDeep's --overLapErrorAllowed)");
 
 	setUp.setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
 	setUp.setOption(pars.writeOutInitialExtractedPairs, "--writeOutInitialExtractedPairs", "Write Out Initial Extracted Pairs");
@@ -988,6 +1011,7 @@ int mipsterAnalysisRunner::mipExtractByArmMultiple(const njh::progutils::CmdArgs
 
 	setUp.setOption(pars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");
 	setUp.setOption(pars.processPairPars_.r2Trim_, "--r2Trim", "Number of Bases to trim off at the end of the r2 read");
+	setUp.setOption(pars.processPairPars_.errorAllowed_, "--overLapErrorAllowed", "The fraction of high quality mismatches allowed in the R1/R2 overlap when stitching, rounded down, so an overlap under 1/this bases can have none (as SeekDeep's --overLapErrorAllowed)");
 
 	setUp.setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
 	setUp.setOption(pars.writeOutInitialExtractedPairs, "--writeOutInitialExtractedPairs", "Write Out Initial Extracted Pairs");
