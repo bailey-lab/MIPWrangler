@@ -27,7 +27,7 @@
 //#include <elucidator/seqToolsUtils.h>
 #include <njhseq/objects/BioDataObject.h>
 #include <njhseq/objects/Gene/GeneFromGffs.hpp>
-#include <njhseq/BamToolsUtils.h>
+#include <njhseq/BamUtils.h>
 
 #include <njhseq/objects/Gene/GenomicAminoAcidPositionTyper.hpp>
 

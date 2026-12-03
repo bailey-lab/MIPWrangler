@@ -24,7 +24,7 @@
     
 #include "mipsterSimRunner.hpp"
 
-#include <njhseq/BamToolsUtils.h>
+#include <njhseq/BamUtils.h>
 #include <njhseq/objects/BioDataObject.h>
 //#include <elucidator/simulation.h>
 //#include <elucidator/seqToolsUtils.h>

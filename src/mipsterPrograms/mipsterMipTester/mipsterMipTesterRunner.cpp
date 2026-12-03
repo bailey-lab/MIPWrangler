@@ -22,7 +22,7 @@
 //
     
 #include "mipsterMipTesterRunner.hpp"
-#include <njhseq/BamToolsUtils.h>
+#include <njhseq/BamUtils.h>
 #include <TwoBit.h>
 
 
@@ -219,8 +219,7 @@ int mipsterMipTesterRunner::callMircosateliteSizes(
 				//std::cout << meta.getMeta("mipFam") << " contains no regions" << std::endl;
 			}else{
 				auto alnInfos = bamAlnToAlnInfoLocal(bAln);
-				auto query = seqInfo(bAln.Name, bAln.QueryBases, bAln.Qualities,
-						SangerQualOffset);
+				auto query = bamAlnToSeqInfo(bAln, true);
 				//get the sequence for the reference at this alignment location
 				std::string refSeq = std::string(alnInfos.begin()->second.localASize_, 'X');
 				auto ref = seqInfo("ref", refSeq);

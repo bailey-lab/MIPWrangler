@@ -26,7 +26,7 @@
 
 
 #include "MipMapResult.hpp"
-#include <njhseq/BamToolsUtils.h>
+#include <njhseq/BamUtils.h>
 
 
 
