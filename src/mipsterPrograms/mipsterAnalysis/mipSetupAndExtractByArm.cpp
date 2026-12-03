@@ -26,6 +26,7 @@
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
 #include "mipster/setUp/ExpectedTargets.hpp"
+#include "mipster/setUp/SampleFastqs.hpp"
 
 
 namespace njhseq {
@@ -38,7 +39,7 @@ struct ExtractSampleResult {
 	VecStr warnings;
 };
 
-/**@brief Pair a sample's fastq files by their _R1_/_R2_ names and extract the reads for each mip
+/**@brief Pair a sample's fastq files by their _R1/_R2 (or _1/_2) names and extract the reads for each mip
  *
  * Pairing only looks at the file names (not their directories), empty files are skipped and a file
  * whose mate is missing or empty is skipped with a warning; anything else wrong throws so the caller
@@ -55,8 +56,6 @@ ExtractSampleResult extractOneSample(const std::string & sample, const VecStr & 
 	} else {
 		njh::files::makeDir(outputDirectory, njh::files::MkdirPar(sample));
 	}
-	static const std::regex r1_pattern { R"((.*)_R1_(.*)\.fastq\.gz$)" };
-	static const std::regex r2_pattern { R"((.*)_R2_(.*)\.fastq\.gz$)" };
 	struct PairedFnps {
 		bfs::path r1_fnp = "";
 		bfs::path r2_fnp = "";
@@ -74,29 +73,20 @@ ExtractSampleResult extractOneSample(const std::string & sample, const VecStr & 
 			ret.emptyFiles.emplace_back(inputName);
 			continue;
 		}
-		std::smatch r1Match;
-		std::smatch r2Match;
-		const bool matchesR1 = std::regex_match(fileName, r1Match, r1_pattern);
-		const bool matchesR2 = std::regex_match(fileName, r2Match, r2_pattern);
-		if (matchesR1 && matchesR2) {
+		std::string pairName;
+		const auto readNum = pairedFastqReadNumber(fileName, pairName);
+		if (0 == readNum) {
 			std::stringstream ss;
-			ss << "error, " << fileName << " matched both the _R1_ and the _R2_ pattern";
-			throw std::runtime_error { ss.str() };
-		} else if (matchesR1 || matchesR2) {
-			const auto & match = matchesR1 ? r1Match : r2Match;
-			const std::string pairName = njh::pasteAsStr(match[1], match[2]);
-			auto & fnp = matchesR1 ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
-			if (!fnp.empty()) {
-				std::stringstream ss;
-				ss << "error, already have " << fnp << " for " << inputName << " for " << pairName;
-				throw std::runtime_error { ss.str() };
-			}
-			fnp = inputName;
-		} else {
-			std::stringstream ss;
-			ss << "error, " << fileName << " didn't match either the *_R1_*.fastq.gz or the *_R2_*.fastq.gz pattern";
+			ss << "error, " << fileName << " doesn't end in _R1/_R2 or _1/_2 (optionally then _001) .fastq.gz";
 			throw std::runtime_error { ss.str() };
 		}
+		auto & fnp = 1 == readNum ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
+		if (!fnp.empty()) {
+			std::stringstream ss;
+			ss << "error, already have " << fnp << " for " << inputName << " for " << pairName;
+			throw std::runtime_error { ss.str() };
+		}
+		fnp = inputName;
 	}
 	std::vector<SeqIOOptions> sampleOpts;
 	for (const auto & pairedFnp : pairedFnpForSample) {
@@ -399,9 +389,9 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 
 int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommands) {
 	extractFromRawParsMultiple pars;
-	std::string mipServerName;
+	std::string mipServerName = "1";
 	mipsterAnalysisSetUp setUp(inputCommands);
-	setUp.setOption(mipServerName, "--mipServerNumber", "Name of the mip server, e.g. 1", true);
+	setUp.setOption(mipServerName, "--mipServerNumber", "Name of the mip server (the legacy pipeline's viewer), e.g. 1");
 	pars.infoFilesRequired = true;
 	pars.logFileRequired = false;
 	pars.logFilename = "initialSetUp";
@@ -512,12 +502,19 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	std::vector<bfs::path> emptyFiles;
 	//only normalize the directory, so symlinked fastqs keep their own (sample) names
 	const auto inputDir = njh::files::normalize(pars.dir);
+	const std::set<std::string> expectedSamples(mipMaster.names_->samples_.begin(), mipMaster.names_->samples_.end());
+	VecStr notPairedNames;
 	for (const auto &f: files) {
 		auto filename = f.first.filename().string();
 		if (njh::files::isFileEmpty(f.first)) {
 			emptyFiles.emplace_back(f.first);
 		} else {
-			std::string sampName = filename.substr(0, filename.find('_'));
+			//named as SeekDeep names samples, e.g. Samp1 for Samp1_S2_L001_R1_001.fastq.gz or SRR123 for SRR123_1.fastq.gz
+			const std::string sampName = pairedFastqSampleName(filename, expectedSamples);
+			if (sampName.empty()) {
+				notPairedNames.emplace_back(filename);
+				continue;
+			}
 			if (njh::in(sampName, mipMaster.names_->samples_)) {
 				readPairs[sampName].emplace_back(njh::files::make_path(inputDir, filename).string());
 			} else {
@@ -537,8 +534,12 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 		if (!emptyFiles.empty()) {
 			std::cerr << "Warning, skipping " << emptyFiles.size() << " empty file(s): " << njh::conToStr(emptyFiles, ", ") << std::endl;
 		}
+		if (!notPairedNames.empty()) {
+			std::cerr << "Warning, skipping " << notPairedNames.size() << " fastq(s) whose names don't end in _R1/_R2 or _1/_2 (optionally then _001) .fastq.gz: "
+					<< njh::conToStr(notPairedNames, ", ") << std::endl;
+		}
 		if (!readPairsUnrecognized.empty()) {
-			std::cerr << "Warning, " << readPairsUnrecognized.size() << " sample name(s) from the fastq file names (the text before the first _) aren't in "
+			std::cerr << "Warning, " << readPairsUnrecognized.size() << " sample name(s) from the fastq file names (the name without its illumina suffix, e.g. Samp1 for Samp1_S2_L001_R1_001.fastq.gz) aren't in "
 					<< pars.mipsSamplesFile << " and won't be analyzed: " << njh::conToStr(getVectorOfMapKeys(readPairsUnrecognized), ", ")
 					<< "; see resources/unrecognizedSampleInputFiles.tab.txt" << std::endl;
 		}
@@ -551,7 +552,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 			std::stringstream ss;
 			ss << __PRETTY_FUNCTION__ << ", error, found no non-empty fastq files in " << inputDir
 					<< " for the samples in " << pars.mipsSamplesFile
-					<< " (sample names are taken as the text before the first _ in the file name)" << "\n";
+					<< " (sample names are the file names without their illumina suffix, e.g. Samp1 for Samp1_S2_L001_R1_001.fastq.gz)" << "\n";
 			throw std::runtime_error { ss.str() };
 		}
 	}

@@ -25,6 +25,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "mipster/setUp/SampleFastqs.hpp"
 
 
 namespace njhseq {
@@ -78,9 +79,14 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 
 	std::unordered_map<std::string, VecStr> readPairs;
 	std::unordered_map<std::string, VecStr> readPairsUnrecognized;
+	const std::set<std::string> expectedSamples(mipMaster.names_->samples_.begin(), mipMaster.names_->samples_.end());
 	for(const auto & f : files){
 		auto filename = f.first.filename().string();
-		std::string sampName = filename.substr(0, filename.find("_"));
+		//named as SeekDeep names samples, e.g. Samp1 for Samp1_S2_L001_R1_001.fastq.gz or SRR123 for SRR123_1.fastq.gz
+		std::string sampName = pairedFastqSampleName(filename, expectedSamples);
+		if(sampName.empty()){
+			sampName = filename;
+		}
 		if(njh::in(sampName, mipMaster.names_->samples_)){
 			readPairs[sampName].emplace_back(filename);
 		}else{
@@ -112,8 +118,6 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 				VecStr currentSamplesExtracted;
 				std::vector<bfs::path> currentEmptyFiles;
 				std::unordered_map<std::string, Json::Value> currentLogs;
-				std::regex r1_pattern{R"((.*)_R1_(.*).fastq.gz$)"};
-				std::regex r2_pattern{R"((.*)_R2_(.*).fastq.gz$)"};
 				auto alignerObjForFamilyDet = aligners.popAligner();
 				while(filesKeys.getVal(key)){
 					Json::Value log;
@@ -140,38 +144,20 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 							continue;
 						}
 						allEmpty = false;
-						std::smatch r1Match;
-						std::smatch r2Match;
-
-						bool matchesR1 = std::regex_match(fqName.string(), r1Match, r1_pattern);
-						bool matchesR2 = std::regex_match(fqName.string(), r2Match, r2_pattern);
-						if(matchesR1 && matchesR2){
+						std::string pairName;
+						const auto readNum = pairedFastqReadNumber(fqName.filename().string(), pairName);
+						if(0 == readNum){
 							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", matched both R1 or R2 pattern" << "\n";
-							throw std::runtime_error{ss.str()};
-						}else if(matchesR1){
-							std::string r1Name = njh::pasteAsStr(r1Match[1], r1Match[2]);
-							if(njh::has(pairedFnpForSample, r1Name) && "" != pairedFnpForSample[r1Name].r1_fnp ){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r1Name].r1_fnp << " for " << f << " for " << r1Name << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								pairedFnpForSample[r1Name].r1_fnp = inputName;
-							}
-						}else if(matchesR2){
-							std::string r2Name = njh::pasteAsStr(r2Match[1], r2Match[2]);
-							if(njh::has(pairedFnpForSample, r2Name) && "" != pairedFnpForSample[r2Name].r2_fnp ){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r2Name].r2_fnp << " for " << f << " for " << r2Name << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								pairedFnpForSample[r2Name].r2_fnp = inputName;
-							}
-						}else{
-							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match either R1 or R2 pattern" << "\n";
+							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", doesn't end in _R1/_R2 or _1/_2 (optionally then _001) .fastq.gz" << "\n";
 							throw std::runtime_error{ss.str()};
 						}
+						auto & fnp = 1 == readNum ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
+						if("" != fnp){
+							std::stringstream ss;
+							ss << __PRETTY_FUNCTION__ << ", error, already have " << fnp << " for " << f << " for " << pairName << "\n";
+							throw std::runtime_error{ss.str()};
+						}
+						fnp = inputName;
 					}
 
 					if(allEmpty){
