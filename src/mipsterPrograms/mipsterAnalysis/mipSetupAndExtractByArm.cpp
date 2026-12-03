@@ -432,7 +432,7 @@ int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommand
 	//written into the scripts only when given, so the steps' own defaults apply otherwise
 	double overLapErrorAllowed = pars.processPairPars_.errorAllowed_;
 	bool setOverLapErrorAllowed = setUp.setOption(overLapErrorAllowed, "--overLapErrorAllowed", "The fraction of high quality mismatches allowed in the R1/R2 overlap when stitching, rounded down, so an overlap under 1/this bases can have none; passed to mipProcessSample (slim) or extraction (legacy)");
-	uint32_t minimumBarcodeCutOff = mipPopulationClusteringPars{}.clusteringCutOffs.clusterSizeCutOff;
+	uint32_t minimumBarcodeCutOff = collapse::SampleCollapseCollection::PreFilteringCutOffs{}.clusterSizeCutOff;
 	bool setMinimumBarcodeCutOff = setUp.setOption(minimumBarcodeCutOff, "--minimumBarcodeCutOff", "The minimum number of barcodes (UMIs) a sample's haplotype needs to be kept; passed to population clustering (mipPopulationClusteringBatch or mipPopulationClusteringMultiple)");
 	if (setOverLapErrorAllowed && (overLapErrorAllowed < 0 || overLapErrorAllowed >= 1)) {
 		setUp.failed_ = true;
