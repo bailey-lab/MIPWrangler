@@ -25,6 +25,7 @@
 //
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
+#include "mipster/setUp/SampleFastqs.hpp"
 
 
 namespace njhseq {
@@ -112,8 +113,6 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 				VecStr currentSamplesExtracted;
 				std::vector<bfs::path> currentEmptyFiles;
 				std::unordered_map<std::string, Json::Value> currentLogs;
-				std::regex r1_pattern{R"((.*)_R1_(.*).fastq.gz$)"};
-				std::regex r2_pattern{R"((.*)_R2_(.*).fastq.gz$)"};
 				auto alignerObjForFamilyDet = aligners.popAligner();
 				while(filesKeys.getVal(key)){
 					Json::Value log;
@@ -140,38 +139,20 @@ int mipsterAnalysisRunner::extractFromRaw(const njh::progutils::CmdArgs & inputC
 							continue;
 						}
 						allEmpty = false;
-						std::smatch r1Match;
-						std::smatch r2Match;
-
-						bool matchesR1 = std::regex_match(fqName.string(), r1Match, r1_pattern);
-						bool matchesR2 = std::regex_match(fqName.string(), r2Match, r2_pattern);
-						if(matchesR1 && matchesR2){
+						std::string pairName;
+						const auto readNum = pairedFastqReadNumber(fqName.filename().string(), pairName);
+						if(0 == readNum){
 							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", matched both R1 or R2 pattern" << "\n";
-							throw std::runtime_error{ss.str()};
-						}else if(matchesR1){
-							std::string r1Name = njh::pasteAsStr(r1Match[1], r1Match[2]);
-							if(njh::has(pairedFnpForSample, r1Name) && "" != pairedFnpForSample[r1Name].r1_fnp ){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r1Name].r1_fnp << " for " << f << " for " << r1Name << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								pairedFnpForSample[r1Name].r1_fnp = inputName;
-							}
-						}else if(matchesR2){
-							std::string r2Name = njh::pasteAsStr(r2Match[1], r2Match[2]);
-							if(njh::has(pairedFnpForSample, r2Name) && "" != pairedFnpForSample[r2Name].r2_fnp ){
-								std::stringstream ss;
-								ss << __PRETTY_FUNCTION__ << ", error, already have " <<  pairedFnpForSample[r2Name].r2_fnp << " for " << f << " for " << r2Name << "\n";
-								throw std::runtime_error{ss.str()};
-							}else{
-								pairedFnpForSample[r2Name].r2_fnp = inputName;
-							}
-						}else{
-							std::stringstream ss;
-							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match either R1 or R2 pattern" << "\n";
+							ss << __PRETTY_FUNCTION__ << ", error, " << fqName << ", didn't match *_R1_*.fastq.gz/*_R2_*.fastq.gz or *_1.fastq.gz/*_2.fastq.gz" << "\n";
 							throw std::runtime_error{ss.str()};
 						}
+						auto & fnp = 1 == readNum ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
+						if("" != fnp){
+							std::stringstream ss;
+							ss << __PRETTY_FUNCTION__ << ", error, already have " << fnp << " for " << f << " for " << pairName << "\n";
+							throw std::runtime_error{ss.str()};
+						}
+						fnp = inputName;
 					}
 
 					if(allEmpty){

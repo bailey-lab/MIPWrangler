@@ -26,6 +26,7 @@
 #include "mipsterAnalysisRunner.hpp"
 #include "mipsterAnalysisSetUp.hpp"
 #include "mipster/setUp/ExpectedTargets.hpp"
+#include "mipster/setUp/SampleFastqs.hpp"
 
 
 namespace njhseq {
@@ -38,7 +39,7 @@ struct ExtractSampleResult {
 	VecStr warnings;
 };
 
-/**@brief Pair a sample's fastq files by their _R1_/_R2_ names and extract the reads for each mip
+/**@brief Pair a sample's fastq files by their _R1_/_R2_ (or _1/_2) names and extract the reads for each mip
  *
  * Pairing only looks at the file names (not their directories), empty files are skipped and a file
  * whose mate is missing or empty is skipped with a warning; anything else wrong throws so the caller
@@ -55,8 +56,6 @@ ExtractSampleResult extractOneSample(const std::string & sample, const VecStr & 
 	} else {
 		njh::files::makeDir(outputDirectory, njh::files::MkdirPar(sample));
 	}
-	static const std::regex r1_pattern { R"((.*)_R1_(.*)\.fastq\.gz$)" };
-	static const std::regex r2_pattern { R"((.*)_R2_(.*)\.fastq\.gz$)" };
 	struct PairedFnps {
 		bfs::path r1_fnp = "";
 		bfs::path r2_fnp = "";
@@ -74,29 +73,20 @@ ExtractSampleResult extractOneSample(const std::string & sample, const VecStr & 
 			ret.emptyFiles.emplace_back(inputName);
 			continue;
 		}
-		std::smatch r1Match;
-		std::smatch r2Match;
-		const bool matchesR1 = std::regex_match(fileName, r1Match, r1_pattern);
-		const bool matchesR2 = std::regex_match(fileName, r2Match, r2_pattern);
-		if (matchesR1 && matchesR2) {
+		std::string pairName;
+		const auto readNum = pairedFastqReadNumber(fileName, pairName);
+		if (0 == readNum) {
 			std::stringstream ss;
-			ss << "error, " << fileName << " matched both the _R1_ and the _R2_ pattern";
-			throw std::runtime_error { ss.str() };
-		} else if (matchesR1 || matchesR2) {
-			const auto & match = matchesR1 ? r1Match : r2Match;
-			const std::string pairName = njh::pasteAsStr(match[1], match[2]);
-			auto & fnp = matchesR1 ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
-			if (!fnp.empty()) {
-				std::stringstream ss;
-				ss << "error, already have " << fnp << " for " << inputName << " for " << pairName;
-				throw std::runtime_error { ss.str() };
-			}
-			fnp = inputName;
-		} else {
-			std::stringstream ss;
-			ss << "error, " << fileName << " didn't match either the *_R1_*.fastq.gz or the *_R2_*.fastq.gz pattern";
+			ss << "error, " << fileName << " didn't match *_R1_*.fastq.gz/*_R2_*.fastq.gz or *_1.fastq.gz/*_2.fastq.gz";
 			throw std::runtime_error { ss.str() };
 		}
+		auto & fnp = 1 == readNum ? pairedFnpForSample[pairName].r1_fnp : pairedFnpForSample[pairName].r2_fnp;
+		if (!fnp.empty()) {
+			std::stringstream ss;
+			ss << "error, already have " << fnp << " for " << inputName << " for " << pairName;
+			throw std::runtime_error { ss.str() };
+		}
+		fnp = inputName;
 	}
 	std::vector<SeqIOOptions> sampleOpts;
 	for (const auto & pairedFnp : pairedFnpForSample) {
@@ -399,9 +389,9 @@ int mipsterAnalysisRunner::mipSetupAndExtractByArm(const njh::progutils::CmdArgs
 
 int mipsterAnalysisRunner::mipSetup(const njh::progutils::CmdArgs & inputCommands) {
 	extractFromRawParsMultiple pars;
-	std::string mipServerName;
+	std::string mipServerName = "1";
 	mipsterAnalysisSetUp setUp(inputCommands);
-	setUp.setOption(mipServerName, "--mipServerNumber", "Name of the mip server, e.g. 1", true);
+	setUp.setOption(mipServerName, "--mipServerNumber", "Name of the mip server (the legacy pipeline's viewer), e.g. 1");
 	pars.infoFilesRequired = true;
 	pars.logFileRequired = false;
 	pars.logFilename = "initialSetUp";
