@@ -93,7 +93,7 @@ std::vector<MipMapResult> getMipMapResults(const bfs::path & fnp, uint32_t inser
 			continue;
 		}
 
-		if(std::abs(bAln.InsertSize) > insertSizeCutOff){
+		if(static_cast<uint32_t>(std::abs(bAln.InsertSize)) > insertSizeCutOff){
 			//skipp really large insert sizes;
 			continue;
 		}
