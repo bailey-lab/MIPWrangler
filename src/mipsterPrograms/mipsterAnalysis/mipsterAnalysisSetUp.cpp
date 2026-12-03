@@ -82,6 +82,7 @@ void mipsterAnalysisSetUp::setUpExtractFromRawMultiple(extractFromRawParsMultipl
 
 	setOption(pars.processPairPars_.r1Trim_, "--r1Trim", "Number of Bases to trim off at the end of the r1 read");
 	setOption(pars.processPairPars_.r2Trim_, "--r2Trim", "Number of Bases to trim off at the end of the r2 read");
+	setOption(pars.processPairPars_.errorAllowed_, "--overLapErrorAllowed", "The fraction of high quality mismatches allowed in the R1/R2 overlap when stitching, rounded down, so an overlap under 1/this bases can have none (as SeekDeep's --overLapErrorAllowed)");
 
   setOption(pars.keepIntermediateFiles, "--keepIntermediateFiles", "Keep Intermediate Files");
   setOption(pars.writeOutInitialExtractedPairs, "--writeOutInitialExtractedPairs", "Write Out Initial Extracted Pairs");
