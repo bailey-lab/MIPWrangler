@@ -180,8 +180,8 @@ int mipsterMipTesterRunner::callMircosateliteSizes(
 		if(setUp.pars_.verbose_){
 			std::cout << "Sample: " << samp.first << std::endl;
 		}
-		BamTools::BamAlignment bAln;
-		BamTools::BamReader bReader;
+		BamAlignment bAln;
+		BamReader bReader;
 		auto bamFile = njh::files::make_path(setUp.pars_.directoryName_, samp.first,
 				samp.first + ".sorted.bam").string();
 		bReader.Open(bamFile);

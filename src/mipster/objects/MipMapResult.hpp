@@ -35,13 +35,13 @@ class MipMapResult {
 public:
 
 	MipMapResult(const std::string & mipName, const std::string & genomeName,
-			const BamTools::BamAlignment & extAln,
-			const BamTools::BamAlignment & ligAln);
+			const BamAlignment & extAln,
+			const BamAlignment & ligAln);
 
 	std::string mipName_;
 	std::string genomeName_;
-	BamTools::BamAlignment extAln_;
-	BamTools::BamAlignment ligAln_;
+	BamAlignment extAln_;
+	BamAlignment ligAln_;
 
 	GenomicRegion region_;
 
@@ -50,7 +50,7 @@ public:
 
 	bool isMapped() const;
 	bool isConcordant() const;
-	void setRegion(const BamTools::RefVector & refData);
+	void setRegion(const RefVector & refData);
 
 };
 

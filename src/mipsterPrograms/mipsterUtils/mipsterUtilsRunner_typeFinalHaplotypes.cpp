@@ -227,7 +227,7 @@ int mipsterUtilsRunner::typeFinalHaplotypes(
 	}
 	{
 		//typing by protein changes
-		BamTools::BamReader bReader;
+		BamReader bReader;
 		bReader.Open(alignOpts.out_.outName().string());
 		checkBamOpenThrow(bReader, alignOpts.out_.outName());
 		auto refData = bReader.GetReferenceData();
@@ -258,7 +258,7 @@ int mipsterUtilsRunner::typeFinalHaplotypes(
 			auto curAligner = alnPool.popAligner();
 			auto curBReader = bamPool.popReader();
 			TwoBit::TwoBitFile tReader(twoBitFnp);
-			BamTools::BamAlignment bAln;
+			BamAlignment bAln;
 
 			std::unordered_map<std::string, std::unordered_map<std::string, GenomicAminoAcidPositionTyper::GeneAminoTyperInfo>> currentPopHapsTyped;
 			//targetName, GeneID, AA Position

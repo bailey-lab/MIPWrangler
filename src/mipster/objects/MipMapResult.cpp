@@ -33,8 +33,8 @@
 
 namespace njhseq {
 MipMapResult::MipMapResult(const std::string & mipName, const std::string & genomeName,
-		const BamTools::BamAlignment & extAln,
-		const BamTools::BamAlignment & ligAln) :
+		const BamAlignment & extAln,
+		const BamAlignment & ligAln) :
 		mipName_(mipName), genomeName_(genomeName), extAln_(extAln), ligAln_(
 				ligAln) {
 
@@ -48,7 +48,7 @@ bool MipMapResult::isConcordant() const {
 	return extAln_.RefID == ligAln_.RefID;
 }
 
-void MipMapResult::setRegion(const BamTools::RefVector & refData) {
+void MipMapResult::setRegion(const RefVector & refData) {
 	MetaDataInName meta;
 	meta.addMeta("genome", genomeName_, false);
 	meta.addMeta("mipTar", mipName_, false);
@@ -77,8 +77,8 @@ std::vector<MipMapResult> getMipMapResults(const bfs::path & fnp, uint32_t inser
 		std::stringstream ss;
 		ss << __PRETTY_FUNCTION__ << ", error " << fnp << " doesn't exist" << "\n";
 	}
-	BamTools::BamReader bReader;
-	BamTools::BamAlignment bAln;
+	BamReader bReader;
+	BamAlignment bAln;
 	bReader.Open(fnp.string());
 	checkBamOpenThrow(bReader, fnp);
 	loadBamIndexThrow(bReader);
